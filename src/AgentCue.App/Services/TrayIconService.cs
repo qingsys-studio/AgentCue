@@ -64,8 +64,6 @@ internal sealed class TrayIconService : IDisposable
             CreateLanguageItem(LocalizationService.English)
         ];
         _menu = BuildMenu();
-        // 构造时就同步一次文本，否则首次右键前所有菜单项都是空字符串。
-        ApplyLanguageToMenu();
         _notifyIcon = new NotifyIcon
         {
             Icon = _icon,
@@ -73,6 +71,9 @@ internal sealed class TrayIconService : IDisposable
             Visible = true,
             ContextMenuStrip = _menu
         };
+        // 必须在 _notifyIcon 创建之后调用：ApplyLanguageToMenu 会写 _notifyIcon.Text。
+        // 构造时同步一次，否则首次右键前所有菜单项文本都是空字符串。
+        ApplyLanguageToMenu();
         // 菜单是懒绘制的，每次弹出前重建一遍，杜绝任何"切了语言但菜单没更新"的情况。
         _menu.Opening += OnMenuOpening;
         _notifyIcon.BalloonTipClicked += OnBalloonTipClicked;
@@ -162,7 +163,19 @@ internal sealed class TrayIconService : IDisposable
             return;
         }
 
-        _notifyIcon.Text = _l10n.Get("Tray.Tooltip");
+        // 防御：构造函数里 _notifyIcon 与 _menu 的创建顺序曾导致空引用。
+        // 这里显式判空，让"时序调整"退化为"本次不更新"而不是启动即崩。
+        if (_menu is null)
+        {
+            return;
+        }
+
+        // NotifyIcon 在构造尾部才赋值；它未就绪时只更新菜单文本即可。
+        if (_notifyIcon is not null)
+        {
+            _notifyIcon.Text = _l10n.Get("Tray.Tooltip");
+        }
+
         _autoStartItem.Text = _l10n.Get("Tray.AutoStart");
         _autoStartItem.Checked = _autoStart.IsEnabled();
 

@@ -55,6 +55,8 @@ MinVersion=10.0
 
 OutputDir=..\dist-installer
 OutputBaseFilename={#AppName}-Setup-{#AppVersion}
+; 安装包自身、安装向导、控制面板"程序和功能"里的图标。
+SetupIconFile=..\src\AgentCue.App\Assets\AgentCue.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
 InternalCompressLevel=max
@@ -90,9 +92,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "..\dist-installer\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "portable.flag,*.pdb"
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Comment: "AI 任务完成提醒"
+; 显式指定 IconFilename：快捷方式直接读 exe 内嵌图标，
+; 避免个别系统上 shell 缓存导致快捷方式显示为空白。
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppExeName}"; Comment: "AI 任务完成提醒"
 Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Comment: "AI 任务完成提醒"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppExeName}"; Comment: "AI 任务完成提醒"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchAfterInstall}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent

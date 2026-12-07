@@ -378,7 +378,66 @@ internal sealed class TrayIconService : IDisposable
         OpenSetupGuide();
     }
 
+    /// <summary>
+    /// 托盘图标：直接取 csproj 里嵌入的 <c>Assets\AgentCue.ico</c>，
+    /// 与 exe 文件图标、安装包图标共用同一份设计稿。
+    /// 多尺寸 ico 由 <c>LoadIcon(size)</c> 让系统按 DPI 自动挑选最合适的一档。
+    /// </summary>
     private static Icon CreateIcon()
+    {
+        var loaded = TryLoadEmbeddedIcon(32) ?? TryLoadExecutableIcon();
+        if (loaded is not null)
+        {
+            return loaded;
+        }
+
+        // 极端兜底：嵌入资源与 exe 图标都取不到时，画一个纯色圆点，
+        // 保证托盘区始终有可见图标而不是空白。
+        return CreateFallbackIcon();
+    }
+
+    private static Icon? TryLoadEmbeddedIcon(int size)
+    {
+        try
+        {
+            using var stream = typeof(TrayIconService).Assembly
+                .GetManifestResourceStream("AgentCue.App.Assets.AgentCue.ico");
+            if (stream is null)
+            {
+                return null;
+            }
+
+            // 用 size 让 GDI 从多尺寸 ico 里挑选最接近的一帧，
+            // 直接 new Icon(stream) 会固定成 32px 再被缩放，边缘发虚。
+            return new Icon(stream, size, size);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[AgentCue] load embedded icon failed: {ex}");
+            return null;
+        }
+    }
+
+    private static Icon? TryLoadExecutableIcon()
+    {
+        try
+        {
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exe))
+            {
+                return null;
+            }
+
+            return Icon.ExtractAssociatedIcon(exe);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[AgentCue] extract exe icon failed: {ex}");
+            return null;
+        }
+    }
+
+    private static Icon CreateFallbackIcon()
     {
         using var bitmap = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (var graphics = Graphics.FromImage(bitmap))
@@ -387,10 +446,8 @@ internal sealed class TrayIconService : IDisposable
             graphics.Clear(Color.Transparent);
             using var background = new SolidBrush(Color.FromArgb(235, 14, 18, 26));
             graphics.FillEllipse(background, 1, 1, 30, 30);
-            using var ring = new Pen(Color.FromArgb(230, 70, 220, 236), 2f);
-            graphics.DrawEllipse(ring, 2, 2, 28, 28);
             using var core = new SolidBrush(Color.FromArgb(255, 125, 236, 255));
-            graphics.FillEllipse(core, 11, 11, 10, 10);
+            graphics.FillEllipse(core, 9, 13, 14, 6);
         }
 
         var handle = bitmap.GetHicon();

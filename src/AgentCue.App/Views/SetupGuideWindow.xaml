@@ -1,0 +1,171 @@
+<Window x:Class="AgentCue.App.Views.SetupGuideWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="AgentCue"
+        Width="520"
+        SizeToContent="Height"
+        MaxHeight="720"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        ShowInTaskbar="True"
+        Background="Transparent"
+        AllowsTransparency="True"
+        WindowStyle="None"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="Grayscale">
+    <Window.Resources>
+        <Style x:Key="GhostButton" TargetType="Button">
+            <Setter Property="Foreground" Value="#FFE7F6FF"/>
+            <Setter Property="Background" Value="#1AFFFFFF"/>
+            <Setter Property="BorderBrush" Value="#4D28D7FF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Chrome" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#333DDCFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#4D3DDCFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="SectionCard" TargetType="Border">
+            <Setter Property="Background" Value="#12FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#1FFFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="14,12"/>
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+
+        <DataTemplate x:Key="SetupItemTemplate">
+            <Grid Margin="0,3">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="18"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="{Binding StatusGlyph}" FontSize="11"
+                           Foreground="{Binding StatusBrush}" VerticalAlignment="Top" Margin="0,2,0,0"/>
+                <StackPanel Grid.Column="1">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="#FFF4F7FB" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding StatusLabel}" FontSize="10.5" Margin="8,0,0,0"
+                                   Foreground="{Binding StatusBrush}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <TextBlock Text="{Binding Detail}" FontSize="11" Foreground="#FFA9B4C4"
+                               TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+            </Grid>
+        </DataTemplate>
+
+        <Style x:Key="DismissButton" TargetType="Button">
+            <Setter Property="Content" Value="×"/>
+            <Setter Property="Width" Value="26"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Foreground" Value="#FFC5CEDA"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Disc" Background="{TemplateBinding Background}" CornerRadius="13">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Disc" Property="Background" Value="#55E85D4C"/>
+                                <Setter Property="Foreground" Value="#FFFFF6F4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Border CornerRadius="16" BorderThickness="1" BorderBrush="#663DDCFF" Margin="10"
+            MouseLeftButtonDown="OnHeaderDrag">
+        <Border.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Color="#F51A1E2A" Offset="0"/>
+                <GradientStop Color="#F0101218" Offset="1"/>
+            </LinearGradientBrush>
+        </Border.Background>
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="18" ShadowDepth="0" Opacity="0.5" Color="#000000"/>
+        </Border.Effect>
+
+        <DockPanel LastChildFill="True">
+            <!-- 顶部：标题 + 关闭 -->
+            <Grid DockPanel.Dock="Top" Margin="16,14,10,10">
+                <StackPanel>
+                    <TextBlock Text="{Binding Headline}" Foreground="#FFF6F9FD" FontSize="15.5" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding Subheadline}" Foreground="#FFA9B4C4" FontSize="11.5"
+                               TextWrapping="Wrap" Margin="0,5,24,0"/>
+                </StackPanel>
+                <Button HorizontalAlignment="Right" VerticalAlignment="Top"
+                        Style="{StaticResource DismissButton}" Click="OnCloseClick"/>
+            </Grid>
+
+            <!-- 底部：操作区 -->
+            <Border DockPanel.Dock="Bottom" Margin="16,4,16,14">
+                <Grid>
+                    <TextBlock Text="{Binding CheckedAtText}"
+                               Foreground="#FF7D879A" FontSize="10.5" VerticalAlignment="Center"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="RecheckButton" Content="重新检测" Style="{StaticResource GhostButton}"
+                                Margin="0,0,8,0" Click="OnRecheckClick"/>
+                        <Button x:Name="OpenSettingsButton" Content="打开 Windows 通知设置"
+                                Style="{StaticResource GhostButton}" Click="OnOpenWindowsSettingsClick"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 中部：三个分组 -->
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Padding="16,0,16,0">
+                <StackPanel>
+                    <ItemsControl ItemsSource="{Binding Sections}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource SectionCard}">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Heading}" FontSize="13" FontWeight="SemiBold"
+                                                   Foreground="#FF8FE7FF"/>
+                                        <TextBlock Text="{Binding Description}" FontSize="11" Foreground="#FF8E99AB"
+                                                   TextWrapping="Wrap" Margin="0,4,0,6"/>
+                                        <ItemsControl ItemsSource="{Binding Items}"
+                                                      ItemTemplate="{StaticResource SetupItemTemplate}"/>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <TextBlock x:Name="FooterText" Foreground="#FF7D879A" FontSize="10.5" TextWrapping="Wrap"
+                               Margin="2,0,2,6"
+                               Text="本页仅在本地读取系统与浏览器配置，不会修改任何设置。"/>
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</Window>

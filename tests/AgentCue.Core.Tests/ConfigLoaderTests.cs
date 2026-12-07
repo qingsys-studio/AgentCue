@@ -1,0 +1,133 @@
+using System.Text.Json;
+using AgentCue.Core.Config;
+using AgentCue.Core.Storage;
+using AgentCue.Core.Tests.Support;
+
+namespace AgentCue.Core.Tests;
+
+public class ConfigLoaderTests
+{
+    [Fact]
+    public void MissingFile_CreatesCompliantRulesWithNonEmptyAuthToken()
+    {
+        Assert.Equal("config/rules.json", ConfigLoader.DefaultRelativePath);
+        Assert.EndsWith(
+            Path.Combine("AgentCue", "config", "rules.json"),
+            AppPaths.Current.RulesFilePath,
+            StringComparison.OrdinalIgnoreCase);
+
+        using var temp = new TempWorkspace();
+        var path = temp.GetPath("config/rules.json");
+        Assert.False(File.Exists(path));
+
+        var loader = new ConfigLoader();
+        var created = loader.LoadOrCreate(path);
+
+        Assert.True(File.Exists(path));
+        Assert.False(File.Exists(path + ".tmp"));
+        AssertRules(created);
+
+        var fromDisk = JsonSerializer.Deserialize<RulesConfig>(File.ReadAllText(path));
+        Assert.NotNull(fromDisk);
+        AssertRules(fromDisk);
+        Assert.Equal(created.AuthToken, fromDisk.AuthToken);
+
+        var loadedAgain = loader.LoadOrCreate(path);
+        Assert.Equal(created.AuthToken, loadedAgain.AuthToken);
+
+        var second = loader.LoadOrCreate(temp.GetPath("config/rules-other.json"));
+        Assert.Matches("^[0-9a-f]{32}$", second.AuthToken);
+        Assert.NotEqual(created.AuthToken, second.AuthToken);
+    }
+
+    [Fact]
+    public void LegacyFile_KeepsToken_AndToleratesRetiredFields()
+    {
+        using var temp = new TempWorkspace();
+        var path = temp.GetPath("config/rules.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, """
+            {
+              "HttpPort": 18923,
+              "AuthToken": "abc123abc123abc123abc123abc123ab",
+              "DebounceMilliseconds": 3000,
+              "CdpPorts": [9222, 9223],
+              "CdpStartupUrl": "https://example.invalid",
+              "SuppressWebWhenFocused": false,
+              "CliProcessWhitelist": ["codex"],
+              "WebDomainWhitelist": ["chatgpt.com"]
+            }
+            """);
+
+        var loaded = new ConfigLoader().LoadOrCreate(path);
+        Assert.Equal("abc123abc123abc123abc123abc123ab", loaded.AuthToken);
+        Assert.Equal(new[] { "gemini", "chatgpt", "openai", "claude", "deepseek", "workbuddy", "cursor", "codex", "kimi", "qwen", "doubao", "perplexity", "poe" }, loaded.NotificationKeywords);
+        Assert.True(loaded.EnableDiagnosticsLog);
+    }
+
+    [Fact]
+    public void DefaultFile_ContainsOnlyCurrentSixFields()
+    {
+        using var temp = new TempWorkspace();
+        var path = temp.GetPath("config/rules.json");
+
+        new ConfigLoader().LoadOrCreate(path);
+
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        var fields = document.RootElement.EnumerateObject().Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+
+        Assert.Equal(
+            ["AuthToken", "DebounceMilliseconds", "EnableDiagnosticsLog", "HttpPort", "Language", "NotificationKeywords"],
+            fields);
+
+        // 已退役的旧键不得再写回文件。
+        var raw = File.ReadAllText(path);
+        foreach (var retired in new[] { "CliProcessWhitelist", "WebDomainWhitelist", "CdpPorts", "CdpStartupUrl", "SuppressWebWhenFocused" })
+        {
+            Assert.DoesNotContain(retired, raw, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Language_DefaultsToAuto_AndSurvivesRoundTrip()
+    {
+        using var temp = new TempWorkspace();
+        var path = temp.GetPath("config/rules.json");
+
+        var created = new ConfigLoader().LoadOrCreate(path);
+        Assert.Equal("auto", created.Language);
+
+        created.Language = "en-US";
+        new ConfigLoader().Save(path, created);
+
+        Assert.Equal("en-US", new ConfigLoader().LoadOrCreate(path).Language);
+    }
+
+    [Fact]
+    public void LegacyFileWithoutLanguage_LoadsAsAuto()
+    {
+        using var temp = new TempWorkspace();
+        var path = temp.GetPath("config/rules.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, """
+            {
+              "HttpPort": 18923,
+              "AuthToken": "abc123abc123abc123abc123abc123ab"
+            }
+            """);
+
+        Assert.Equal("auto", new ConfigLoader().LoadOrCreate(path).Language);
+    }
+
+    private static void AssertRules(RulesConfig config)
+    {
+        Assert.Equal(18923, config.HttpPort);
+        Assert.Equal(3000, config.DebounceMilliseconds);
+        Assert.Matches("^[0-9a-f]{32}$", config.AuthToken);
+        Assert.True(config.EnableDiagnosticsLog);
+        Assert.Equal("auto", config.Language);
+        Assert.Equal(
+            new[] { "gemini", "chatgpt", "openai", "claude", "deepseek", "workbuddy", "cursor", "codex", "kimi", "qwen", "doubao", "perplexity", "poe" },
+            config.NotificationKeywords);
+    }
+}

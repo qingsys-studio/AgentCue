@@ -1,0 +1,232 @@
+@echo off
+setlocal enabledelayedexpansion
+chcp 65001 >nul
+cd /d "%~dp0"
+
+rem ===========================================================================
+rem  build-installer.bat —— 一键构建 AgentCue 标准 Windows 安装包
+rem
+rem  流程：
+rem    1. 自包含单文件发布（免装 .NET 10 运行时）到 dist-installer\app\
+rem    2. 探测 Inno Setup 编译器 ISCC.exe
+rem    3. 编译 installer\AgentCue.iss -> dist-installer\AgentCue-Setup-1.0.0.exe
+rem
+rem  与 publish-dist.bat 的分工：
+rem    publish-dist.bat   日常快速调试，dist\ 下带 portable.flag 自隔离
+rem    build-installer.bat 面向终端用户，产出标准安装包
+rem
+rem  退出码：
+rem    0 = 安装包构建成功
+rem    1 = dotnet publish 失败
+rem    2 = 未检测到 Inno Setup（自包含程序目录已保留）
+rem    3 = ISCC 编译失败
+rem ===========================================================================
+
+set "APP_VERSION=1.0.0"
+set "STAGE_DIR=%~dp0dist-installer\app"
+set "SETUP_FILE=%~dp0dist-installer\AgentCue-Setup-%APP_VERSION%.exe"
+set "ISS_FILE=%~dp0installer\AgentCue.iss"
+
+echo.
+echo ============================================================
+echo   AgentCue %APP_VERSION% - 标准安装包构建
+echo ============================================================
+echo.
+
+rem --- 0. 结束正在运行的进程，避免覆盖暂存目录时 Access denied ---------------
+call :kill_running
+
+rem --- 1. 自包含（非单文件）发布 ------------------------------------------
+rem 刻意不使用 PublishSingleFile：单文件模式每次 --emit 都要先把
+rem 70+MB 内容解压到临时目录，实测单次调用接近 2 秒，会明显拖慢
+rem Cursor/Claude 的 stop 钩子。改为普通目录发布，由 Inno Setup
+rem 统一做 LZMA2 压缩成一个安装包，运行期直接加载 DLL，无需解压。
+echo [1/3] 正在发布自包含程序到 dist-installer\app\ ...
+if exist "%STAGE_DIR%" rmdir /s /q "%STAGE_DIR%"
+mkdir "%STAGE_DIR%" >nul 2>&1
+
+dotnet publish src/AgentCue.App/AgentCue.App.csproj ^
+    -c Release ^
+    -r win-x64 ^
+    --self-contained true ^
+    -p:DebugType=none ^
+    -p:DebugSymbols=false ^
+    -o "%STAGE_DIR%"
+
+if errorlevel 1 (
+    echo.
+    echo [错误] dotnet publish 失败，无法继续构建安装包。
+    exit /b 1
+)
+
+rem 自包含产物必须包含主 exe 与依赖 DLL；缺少它会导致安装包内容不完整。
+if not exist "%STAGE_DIR%\AgentCue.App.exe" (
+    echo.
+    echo [错误] 未找到 %STAGE_DIR%\AgentCue.App.exe
+    exit /b 1
+)
+
+rem 安装版绝不携带 portable.flag，否则数据会落在安装目录而不是 LocalAppData。
+if exist "%STAGE_DIR%\portable.flag" del /q "%STAGE_DIR%\portable.flag" >nul 2>&1
+
+rem 调试符号不随安装包分发。
+if exist "%STAGE_DIR%\*.pdb" del /q "%STAGE_DIR%\*.pdb" >nul 2>&1
+
+for %%F in ("%STAGE_DIR%\AgentCue.App.exe") do set "EXE_SIZE=%%~zF"
+set /a EXE_MB=!EXE_SIZE! / 1048576
+echo       主程序：AgentCue.App.exe  !EXE_SIZE! 字节 ^(约 !EXE_MB! MB^)
+call :dir_size "%STAGE_DIR%"
+echo       暂存目录总计：!DIR_SIZE_MB! MB ^(%STAGE_DIR%^)
+
+if not exist "%ISS_FILE%" (
+    echo.
+    echo [错误] 未找到安装脚本 %ISS_FILE%
+    exit /b 1
+)
+
+rem --- 2. 探测 Inno Setup 编译器 ------------------------------------------
+echo.
+echo [2/3] 正在探测 Inno Setup 编译器 ISCC.exe ...
+set "ISCC="
+call :find_iscc
+
+if not defined ISCC goto :no_iscc
+
+echo       已检测到：!ISCC!
+echo.
+
+rem --- 3. 编译安装包 ------------------------------------------------------
+echo [3/3] 正在编译安装包 ...
+if exist "%SETUP_FILE%" del /q "%SETUP_FILE%" >nul 2>&1
+
+"!ISCC!" "%ISS_FILE%"
+if errorlevel 1 (
+    echo.
+    echo [错误] ISCC 编译失败，请查看上方编译器输出。
+    exit /b 3
+)
+
+if not exist "%SETUP_FILE%" (
+    echo.
+    echo [错误] 编译完成但未生成 %SETUP_FILE%
+    exit /b 3
+)
+
+for %%F in ("%SETUP_FILE%") do set "SETUP_SIZE=%%~zF"
+set /a SETUP_MB=!SETUP_SIZE! / 1048576
+
+echo.
+echo ============================================================
+echo   构建成功
+echo ============================================================
+echo   安装包：%SETUP_FILE%
+echo   大小  ：!SETUP_SIZE! 字节 ^(约 !SETUP_MB! MB^)
+echo.
+echo   特性：免管理员权限 / 按当前用户安装 / 自包含 .NET 运行时
+echo   安装路径：%%LOCALAPPDATA%%\Programs\AgentCue
+echo   数据路径：%%LOCALAPPDATA%%\AgentCue  ^(卸载不会删除^)
+echo ============================================================
+echo.
+explorer "%~dp0dist-installer"
+exit /b 0
+
+rem ===========================================================================
+:no_iscc
+echo.
+echo ============================================================
+echo   未检测到 Inno Setup 编译器 ISCC.exe
+echo ============================================================
+echo.
+echo   自包含程序目录已构建完成并保留：
+echo     %STAGE_DIR%
+echo   可直接拷贝该目录运行，但尚未生成标准安装包。
+echo.
+echo   如需生成安装包，请先安装 Inno Setup 6：
+echo     https://jrsoftware.org/isdl.php
+echo.
+echo   安装后重新运行本脚本即可自动编译 installer\AgentCue.iss。
+echo   若安装在非默认目录，可设置环境变量 ISCC 指向 ISCC.exe：
+echo     set ISCC=^<你的Inno安装路径^>\ISCC.exe
+echo ============================================================
+echo.
+exit /b 2
+
+rem ===========================================================================
+rem  子过程
+rem ===========================================================================
+
+:find_iscc
+rem 1) 显式环境变量优先（允许用户自定义任意安装位置）
+if defined ISCC if exist "%ISCC%" exit /b 0
+
+rem 2) PATH 中查找
+for /f "delims=" %%P in ('where ISCC.exe 2^>nul') do (
+    set "ISCC=%%P"
+    exit /b 0
+)
+
+rem 3) 常见安装位置
+for %%D in (
+    "%ProgramFiles(x86)%\Inno Setup 6"
+    "%ProgramFiles%\Inno Setup 6"
+    "%LOCALAPPDATA%\Programs\Inno Setup 6"
+    "%ProgramFiles(x86)%\Inno Setup 5"
+    "%ProgramFiles%\Inno Setup 5"
+) do (
+    if exist "%%~D\ISCC.exe" (
+        set "ISCC=%%~D\ISCC.exe"
+        exit /b 0
+    )
+)
+
+rem 4) 注册表兜底
+for /f "tokens=2,*" %%A in ('reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1" /v InstallLocation 2^>nul ^| find /i "InstallLocation"') do (
+    if exist "%%BISCC.exe" (
+        set "ISCC=%%BISCC.exe"
+        exit /b 0
+    )
+)
+for /f "tokens=2,*" %%A in ('reg query "HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1" /v InstallLocation 2^>nul ^| find /i "InstallLocation"') do (
+    if exist "%%BISCC.exe" (
+        set "ISCC=%%BISCC.exe"
+        exit /b 0
+    )
+)
+exit /b 0
+
+:dir_size
+rem 计算目录总占用（MB），结果写入 DIR_SIZE_MB
+set "DIR_SIZE_MB=0"
+if not exist "%~1" exit /b 0
+set /a DIR_SIZE_KB=0
+for /r "%~1" %%F in (*) do set /a DIR_SIZE_KB+=%%~zF / 1024
+set /a DIR_SIZE_MB=!DIR_SIZE_KB! / 1024
+exit /b 0
+
+:kill_running
+tasklist /FI "IMAGENAME eq AgentCue.App.exe" 2>nul | find /I "AgentCue.App.exe" >nul
+if errorlevel 1 exit /b 0
+
+echo 检测到 AgentCue.App.exe 正在运行，正在结束进程...
+taskkill /f /im AgentCue.App.exe >nul 2>&1
+
+rem 轮询等待进程真正退出，避免热覆盖时 Access denied（最多 5 秒）。
+rem 用 ping 而非 timeout：timeout 在输入被重定向时会直接报错退出。
+set "STILL_RUNNING=1"
+for /L %%I in (1,1,5) do (
+    if "!STILL_RUNNING!"=="1" (
+        ping -n 2 127.0.0.1 >nul 2>&1
+        tasklist /FI "IMAGENAME eq AgentCue.App.exe" 2>nul | find /I "AgentCue.App.exe" >nul
+        if errorlevel 1 (
+            set "STILL_RUNNING=0"
+        ) else (
+            echo   等待进程退出... ^(%%I/5^)
+        )
+    )
+)
+if "!STILL_RUNNING!"=="1" (
+    echo 警告：AgentCue.App.exe 仍在运行，发布可能失败。
+) else (
+    echo 进程已退出，继续构建。
+)
+exit /b 0

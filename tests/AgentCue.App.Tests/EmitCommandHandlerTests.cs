@@ -1,0 +1,426 @@
+using System.IO;
+using System.Net.Http;
+using AgentCue.App.Services;
+using AgentCue.Core.Config;
+using AgentCue.Core.Storage;
+
+namespace AgentCue.App.Tests;
+
+public class EmitCommandHandlerTests
+{
+    private static readonly string[] CursorArgs =
+    [
+        "--emit", "--source", "cursor", "--route", "workspace", "--window-hint", "Cursor"
+    ];
+
+    [Fact]
+    public void CursorStdin_ProducesWorkspaceAndContextKey()
+    {
+        const string stdin = """
+            {
+              "workspace_roots": ["E:\\work\\026-AgentCue"],
+              "conversation_id": "conv-42",
+              "last-assistant-message": "重构完成，测试全绿"
+            }
+            """;
+
+        var payload = EmitCommandHandler.BuildPayload(CursorArgs, stdin);
+
+        Assert.NotNull(payload);
+        Assert.Equal("cursor", payload!["SourceId"]!.GetValue<string>());
+        Assert.Equal("workspace", payload["RouteType"]!.GetValue<string>());
+        Assert.Equal("E:\\work\\026-AgentCue", payload["ContextKey"]!.GetValue<string>());
+        Assert.Equal("重构完成，测试全绿", payload["Title"]!.GetValue<string>());
+        Assert.Equal("conv-42", payload["Subtitle"]!.GetValue<string>());
+        var route = payload["RoutePayload"]!;
+        Assert.Equal("E:\\work\\026-AgentCue", route["workspacePath"]!.GetValue<string>());
+        Assert.Equal("Cursor", route["windowHint"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void DifferentWorkspaces_ProduceIndependentContextKeys()
+    {
+        var first = EmitCommandHandler.BuildPayload(
+            CursorArgs,
+            """{ "workspace_roots": ["E:\\work\\026-AgentCue"], "conversation_id": "c1" }""");
+        var second = EmitCommandHandler.BuildPayload(
+            CursorArgs,
+            """{ "workspace_roots": ["E:\\work\\024-KnowledgeBase"], "conversation_id": "c2" }""");
+
+        Assert.NotEqual(
+            first!["ContextKey"]!.GetValue<string>(),
+            second!["ContextKey"]!.GetValue<string>());
+        Assert.Equal("E:\\work\\024-KnowledgeBase", second["ContextKey"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ClaudeCli_UsesCwdAndSessionId()
+    {
+        string[] args = ["--emit", "--source", "claude", "--route", "app-window", "--window-hint", "WindowsTerminal"];
+        var payload = EmitCommandHandler.BuildPayload(
+            args,
+            """{ "cwd": "E:\\work\\demo", "session_id": "sess-9", "last_assistant_message": "已完成" }""");
+
+        Assert.NotNull(payload);
+        Assert.Equal("claude", payload!["SourceId"]!.GetValue<string>());
+        Assert.Equal("app-window", payload["RouteType"]!.GetValue<string>());
+        Assert.Equal("E:\\work\\demo", payload["ContextKey"]!.GetValue<string>());
+        Assert.Equal("sess-9", payload["Subtitle"]!.GetValue<string>());
+        Assert.Equal("WindowsTerminal", payload["RoutePayload"]!["appHint"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ExplicitArguments_OverrideStdin()
+    {
+        string[] args =
+        [
+            "--emit", "--source", "codex", "--route", "app-window",
+            "--title", "编译完成", "--workspace", "E:\\work\\explicit"
+        ];
+        var payload = EmitCommandHandler.BuildPayload(args, """{ "cwd": "E:\\work\\stdin" }""");
+
+        Assert.Equal("编译完成", payload!["Title"]!.GetValue<string>());
+        Assert.Equal("E:\\work\\explicit", payload["ContextKey"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void MissingStdin_StillBuildsUsablePayload()
+    {
+        var payload = EmitCommandHandler.BuildPayload(["--emit", "--source", "cursor"], null);
+
+        Assert.NotNull(payload);
+        Assert.Equal("cursor", payload!["SourceId"]!.GetValue<string>());
+        Assert.False(string.IsNullOrWhiteSpace(payload["Title"]!.GetValue<string>()));
+        Assert.False(string.IsNullOrWhiteSpace(payload["ContextKey"]!.GetValue<string>()));
+    }
+
+    [Fact]
+    public void EmitFlag_IsDetectedCaseInsensitively()
+    {
+        Assert.True(EmitCommandHandler.IsEmitInvocation(["--EMIT"]));
+        Assert.False(EmitCommandHandler.IsEmitInvocation(["--source", "cursor"]));
+    }
+
+    [Fact]
+    public void EmitAndMainProcess_ResolveTheSameRulesPath()
+    {
+        // --emit 与主进程必须由同一个 AppPaths 决定配置路径，
+        // 否则会出现"主进程读 LocalAppData、子命令读安装目录"的 401 错位。
+        var paths = AppPaths.Current;
+
+        Assert.Equal(paths.RulesFilePath, ConfigLoader.ResolveDefaultPath());
+        Assert.Equal(paths.QueueSnapshotPath, new JsonFileQueueStore().FilePath);
+        Assert.EndsWith(
+            Path.Combine("AgentCue", "config", "rules.json"),
+            paths.RulesFilePath,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task EmitReadsPortAndTokenFromSharedRulesFile()
+    {
+        var sandbox = Path.Combine(Path.GetTempPath(), "agentcue-emit-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var paths = AppPaths.AtRoot(sandbox);
+            Directory.CreateDirectory(paths.ConfigDirectory);
+            // 仅写必要键，其余走默认值；端口刻意避开默认 18923。
+            File.WriteAllText(
+                paths.RulesFilePath,
+                """{ "HttpPort": 19777, "AuthToken": "shared-token-0123456789abcdef" }""");
+
+            var handler = new CapturingHandler();
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(1500) };
+
+            var exitCode = await EmitCommandHandler.RunAsync(
+                ["--emit", "--source", "cursor", "--route", "workspace"],
+                """{ "workspace_roots": ["E:\\work\\demo"] }""",
+                http,
+                paths);
+
+            Assert.Equal(0, exitCode);
+            Assert.NotNull(handler.LastRequest);
+            Assert.Equal("127.0.0.1", handler.LastRequest!.RequestUri!.Host);
+            Assert.Equal(19777, handler.LastRequest.RequestUri.Port);
+            Assert.Equal(
+                "shared-token-0123456789abcdef",
+                handler.LastRequest.Headers.TryGetValues("X-AgentCue-Token", out var values)
+                    ? values.Single()
+                    : null);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(sandbox))
+                {
+                    Directory.Delete(sandbox, recursive: true);
+                }
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public async Task EmitWithoutRulesFile_StaysSilentAndPostsNothing()    {
+        var sandbox = Path.Combine(Path.GetTempPath(), "agentcue-emit-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var paths = AppPaths.AtRoot(sandbox);
+            var handler = new CapturingHandler();
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(1500) };
+
+            var exitCode = await EmitCommandHandler.RunAsync(
+                ["--emit", "--source", "cursor"],
+                null,
+                http,
+                paths);
+
+            // 无配置即静默返回，绝不外抛、绝不阻塞编辑器。
+            Assert.Equal(0, exitCode);
+            Assert.Null(handler.LastRequest);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(sandbox))
+                {
+                    Directory.Delete(sandbox, recursive: true);
+                }
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public void TerminalRoute_FallsBackToAppWindow_WhenNoTerminalHintCaptured()
+    {
+        // 父进程已退出等情况：一条终端线索都没抓到。
+        var empty = new TerminalContextDetector.TerminalContext(
+            IntPtr.Zero, IntPtr.Zero, null, null, @"E:\work\ProjectB", []);
+
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "opencode", "--route", "terminal"],
+            null,
+            empty);
+
+        // 退回 app-window，至少还能靠进程名把提醒点回终端，而不是点了没反应。
+        Assert.Equal("app-window", payload!["RouteType"]!.GetValue<string>());
+        Assert.NotNull(payload["RoutePayload"]!["appHint"]);
+        Assert.Null(payload["RoutePayload"]!["terminalHwnd"]);
+    }
+
+    [Fact]
+    public void TerminalRoute_KeepsTerminalRoute_WhenOnlyPidCaptured()
+    {
+        // 多开终端：拿不到精确句柄，但有 PID —— 路由层可以做标题打分，必须保留 terminal。
+        var pidOnly = new TerminalContextDetector.TerminalContext(
+            IntPtr.Zero, IntPtr.Zero, 9001, "WindowsTerminal", @"E:\work\ProjectB", []);
+
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "opencode", "--route", "terminal"],
+            null,
+            pidOnly);
+
+        Assert.Equal("terminal", payload!["RouteType"]!.GetValue<string>());
+        Assert.Equal("9001", payload["RoutePayload"]!["terminalPid"]!.GetValue<string>());
+    }
+
+    private sealed class CapturingHandler : HttpMessageHandler
+    {
+        public HttpRequestMessage? LastRequest { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            LastRequest = request;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK));
+        }
+    }
+
+    [Fact]
+    public void TerminalRoute_IncludesCapturedContext()
+    {
+        var terminal = new TerminalContextDetector.TerminalContext(
+            ConsoleHwnd: IntPtr.Zero,
+            TerminalHwnd: new IntPtr(4242),
+            TerminalPid: 9001,
+            TerminalProcess: "WindowsTerminal",
+            WorkspacePath: @"E:\work\ProjectB",
+            AncestorChain: []);
+
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "opencode", "--route", "terminal"],
+            null,
+            terminal);
+
+        Assert.NotNull(payload);
+        Assert.Equal("terminal", payload!["RouteType"]!.GetValue<string>());
+        Assert.Equal("opencode", payload["SourceId"]!.GetValue<string>());
+
+        var route = payload["RoutePayload"]!;
+        Assert.Equal("4242", route["terminalHwnd"]!.GetValue<string>());
+        Assert.Equal("9001", route["terminalPid"]!.GetValue<string>());
+        Assert.Equal("WindowsTerminal", route["terminalProcess"]!.GetValue<string>());
+        // stdin 未提供 cwd / workspace_roots 时，回落到捕获到的当前目录。
+        Assert.Equal(@"E:\work\ProjectB", route["workspacePath"]!.GetValue<string>());
+        Assert.Equal("opencode", route["sourceId"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void TerminalRoute_OmitsMissingContextFields()
+    {
+        var terminal = new TerminalContextDetector.TerminalContext(
+            ConsoleHwnd: IntPtr.Zero,
+            TerminalHwnd: IntPtr.Zero,
+            TerminalPid: null,
+            TerminalProcess: null,
+            WorkspacePath: null,
+            AncestorChain: []);
+
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "opencode", "--route", "terminal"],
+            null,
+            terminal);
+
+        var route = payload!["RoutePayload"]!;
+        // 探测不到就什么都不写，避免污染路由层判定。
+        Assert.Null(route["terminalHwnd"]);
+        Assert.Null(route["terminalPid"]);
+        Assert.Null(route["terminalProcess"]);
+    }
+
+    [Fact]
+    public void ExplicitWorkspace_BeatsCapturedCurrentDirectory()
+    {
+        var terminal = new TerminalContextDetector.TerminalContext(
+            IntPtr.Zero, IntPtr.Zero, null, null, @"C:\fallback\dir", []);
+
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "opencode", "--route", "terminal", "--workspace", @"E:\work\Explicit"],
+            null,
+            terminal);
+
+        Assert.Equal(@"E:\work\Explicit", payload!["RoutePayload"]!["workspacePath"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void StdinWorkspaceRoots_BeatCapturedCurrentDirectory()
+    {
+        var terminal = new TerminalContextDetector.TerminalContext(
+            IntPtr.Zero, IntPtr.Zero, null, null, @"C:\fallback\dir", []);
+
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "opencode", "--route", "terminal"],
+            """{ "workspace_roots": ["E:\\work\\FromStdin"] }""",
+            terminal);
+
+        Assert.Equal(@"E:\work\FromStdin", payload!["RoutePayload"]!["workspacePath"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void AppWindowRoute_DoesNotIncludeTerminalKeys()
+    {
+        var terminal = new TerminalContextDetector.TerminalContext(
+            IntPtr.Zero, new IntPtr(4242), 9001, "WindowsTerminal", @"E:\work\ProjectB", []);
+
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "opencode", "--route", "app-window"],
+            null,
+            terminal);
+
+        var route = payload!["RoutePayload"]!;
+        Assert.Null(route["terminalHwnd"]);
+        Assert.Null(route["terminalPid"]);
+        Assert.Equal("opencode", route["appHint"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task NonTerminalRoute_SkipsTerminalDetection()
+    {
+        var detected = 0;
+        var sandbox = Path.Combine(Path.GetTempPath(), "agentcue-emit-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var paths = AppPaths.AtRoot(sandbox);
+            Directory.CreateDirectory(paths.ConfigDirectory);
+            File.WriteAllText(paths.RulesFilePath, """{ "HttpPort": 19779, "AuthToken": "tok" }""");
+
+            using var http = new HttpClient(new CapturingHandler());
+            await EmitCommandHandler.RunAsync(
+                ["--emit", "--source", "cursor", "--route", "app-window"],
+                null,
+                http,
+                paths,
+                () =>
+                {
+                    detected++;
+                    return new TerminalContextDetector.TerminalContext(
+                        IntPtr.Zero, IntPtr.Zero, null, null, null, []);
+                });
+
+            // app-window 用不到终端线索，探测一次都不该发生（否则白白拖慢 --emit）。
+            Assert.Equal(0, detected);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(sandbox))
+                {
+                    Directory.Delete(sandbox, recursive: true);
+                }
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public async Task TerminalRoute_InvokesTerminalDetection()
+    {
+        var detected = 0;
+        var sandbox = Path.Combine(Path.GetTempPath(), "agentcue-emit-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var paths = AppPaths.AtRoot(sandbox);
+            Directory.CreateDirectory(paths.ConfigDirectory);
+            File.WriteAllText(paths.RulesFilePath, """{ "HttpPort": 19780, "AuthToken": "tok" }""");
+
+            using var http = new HttpClient(new CapturingHandler());
+            await EmitCommandHandler.RunAsync(
+                ["--emit", "--source", "opencode", "--route", "terminal"],
+                null,
+                http,
+                paths,
+                () =>
+                {
+                    detected++;
+                    return new TerminalContextDetector.TerminalContext(
+                        IntPtr.Zero, new IntPtr(1234), 5678, "WindowsTerminal", @"E:\work\ProjectB", []);
+                });
+
+            Assert.Equal(1, detected);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(sandbox))
+                {
+                    Directory.Delete(sandbox, recursive: true);
+                }
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+}

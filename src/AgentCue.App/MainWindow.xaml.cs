@@ -2,8 +2,11 @@
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using AgentCue.App.Interop;
+using AgentCue.App.Services;
 using AgentCue.App.ViewModels;
 using Microsoft.Win32;
 
@@ -15,6 +18,7 @@ public partial class MainWindow : Window
     private bool _allowExit;
     private bool _placed;
     private bool _suppressCollapse;
+    private Storyboard? _idleBarStoryboard;
 
     public MainWindow(IslandViewModel viewModel)
     {
@@ -37,6 +41,7 @@ public partial class MainWindow : Window
         Show();
         ApplyChrome();
         CenterOnPrimaryScreen();
+        StartIdleBarAnimation();
     }
 
     public void PrepareForExit()
@@ -49,6 +54,7 @@ public partial class MainWindow : Window
         base.OnSourceInitialized(e);
         ApplyChrome();
         CenterOnPrimaryScreen();
+        StartIdleBarAnimation();
     }
 
     protected override void OnContentRendered(EventArgs e)
@@ -96,6 +102,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        StopIdleBarAnimation();
         _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         base.OnClosing(e);
@@ -162,6 +169,60 @@ public partial class MainWindow : Window
         }
 
         Topmost = true;
+    }
+
+    /// <summary>
+    /// 启动静息态悬浮条的动画：
+    /// <list type="number">
+    ///   <item><b>流动</b>：光带从容器左外侧平移到右外侧，循环，让"窄亮带扫过"整条。</item>
+    ///   <item><b>呼吸</b>：整条透明度在 0.55 ↔ 1.0 之间以 <see cref="SineEase"/> 往复。
+    ///         正弦曲线才有"吸气-呼气"的自然感，线性插值会显得机械。</item>
+    /// </list>
+    /// 参数全部来自 <see cref="IdleBarAnimationSpec"/>，由单元测试守护，避免被悄悄改坏。
+    /// </summary>
+    private void StartIdleBarAnimation()
+    {
+        if (_idleBarStoryboard is not null)
+        {
+            return;
+        }
+
+        var sheen = new DoubleAnimation
+        {
+            From = IdleBarAnimationSpec.SheenStartX,
+            To = IdleBarAnimationSpec.SheenEndX,
+            Duration = TimeSpan.FromSeconds(IdleBarAnimationSpec.SheenDurationSeconds),
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = null
+        };
+        Storyboard.SetTarget(sheen, IdleBarSheenShift);
+        Storyboard.SetTargetProperty(sheen, new PropertyPath(TranslateTransform.XProperty));
+
+        var breathe = new DoubleAnimation
+        {
+            From = IdleBarAnimationSpec.BreathMinOpacity,
+            To = IdleBarAnimationSpec.BreathMaxOpacity,
+            Duration = TimeSpan.FromSeconds(IdleBarAnimationSpec.BreathDurationSeconds),
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+        };
+        Storyboard.SetTarget(breathe, IdleBarHost);
+        Storyboard.SetTargetProperty(breathe, new PropertyPath(OpacityProperty));
+
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(sheen);
+        storyboard.Children.Add(breathe);
+
+        _idleBarStoryboard = storyboard;
+        storyboard.Begin(this, isControllable: true);
+    }
+
+    /// <summary>窗口隐藏 / 退出时暂停动画，避免不可见时仍占用合成线程。</summary>
+    private void StopIdleBarAnimation()
+    {
+        _idleBarStoryboard?.Stop(this);
+        _idleBarStoryboard = null;
     }
 
     private void CenterOnPrimaryScreen()

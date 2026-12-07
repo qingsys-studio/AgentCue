@@ -119,16 +119,53 @@
     </Window.Resources>
 
     <Grid>
-        <Border Width="120" Height="6" CornerRadius="3" BorderThickness="1" BorderBrush="#CC7DEBFF"
-                Visibility="{Binding VisualState, Converter={StaticResource StateVisibility}, ConverterParameter=Idle}">
-            <Border.Background>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                    <GradientStop Color="#F20B1018" Offset="0"/>
-                    <GradientStop Color="#E6236F86" Offset="0.5"/>
-                    <GradientStop Color="#F20B1018" Offset="1"/>
-                </LinearGradientBrush>
-            </Border.Background>
-        </Border>
+        <!--
+            顶部悬浮条：静息态指示器。
+            视觉由两层叠加而成：
+              1) 底色：低亮度渐变，始终可见（保持"呼吸"的基准亮度）；
+              2) 流动光带：一个窄的高亮渐变沿 X 轴无限循环平移，
+                 配合 ClipToBounds 形成"光从左流到右"的效果。
+            整体再用 Opacity 做正弦缓动的明暗起伏（呼吸节奏）。
+            动画全部 Storyboard 无限循环，无 CPU 轮询。
+        -->
+        <Grid x:Name="IdleBarHost" Width="120" Height="6"
+              Visibility="{Binding VisualState, Converter={StaticResource StateVisibility}, ConverterParameter=Idle}">
+            <Grid.Clip>
+                <RectangleGeometry Rect="0,0,120,6" RadiusX="3" RadiusY="3"/>
+            </Grid.Clip>
+
+            <!-- 底色 -->
+            <Border CornerRadius="3">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="#F20B1018" Offset="0"/>
+                        <GradientStop Color="#E6236F86" Offset="0.5"/>
+                        <GradientStop Color="#F20B1018" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
+
+            <!-- 流动光带：宽度取容器的一半，形成一个窄亮带扫过的效果。
+                 若撑满容器（默认 Stretch），整条会一起平移而非"光扫过"。 -->
+            <Border x:Name="IdleBarSheen" Width="60" HorizontalAlignment="Left"
+                    CornerRadius="3" Opacity="0.95">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="#0028D7FF" Offset="0"/>
+                        <GradientStop Color="#8828D7FF" Offset="0.35"/>
+                        <GradientStop Color="#FFB6F4FF" Offset="0.5"/>
+                        <GradientStop Color="#8828D7FF" Offset="0.65"/>
+                        <GradientStop Color="#0028D7FF" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="IdleBarSheenShift" X="-60"/>
+                </Border.RenderTransform>
+            </Border>
+
+            <!-- 描边（画在最上层，避免被光带覆盖） -->
+            <Border CornerRadius="3" BorderThickness="1" BorderBrush="#CC7DEBFF"/>
+        </Grid>
 
         <Border Width="280" Height="34" CornerRadius="17" BorderThickness="1" Cursor="Hand"
                 MouseLeftButtonUp="OnPillClicked"

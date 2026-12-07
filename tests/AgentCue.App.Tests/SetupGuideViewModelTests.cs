@@ -1,4 +1,4 @@
-using AgentCue.App.Services;
+﻿using AgentCue.App.Services;
 using AgentCue.App.ViewModels;
 using AgentCue.Collectors.Diagnostics;
 
@@ -24,9 +24,9 @@ public class SetupGuideViewModelTests
             CheckedAt: DateTimeOffset.UnixEpoch);
     }
 
-    private static LocalizationService Zh() => new("zh-CN", uiCultureName: () => "zh-CN");
+    private static LocalizationService Zh() => new("zh-CN", regionHint: () => "zh-CN");
 
-    private static LocalizationService En() => new("en-US", uiCultureName: () => "en-US");
+    private static LocalizationService En() => new("en-US", regionHint: () => "en-US");
 
     [Fact]
     public void ChineseViewModel_UsesChineseStrings()

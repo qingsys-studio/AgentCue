@@ -1,41 +1,90 @@
-using AgentCue.App.Services;
+﻿using AgentCue.App.Services;
 
 namespace AgentCue.App.Tests;
 
 public class LocalizationServiceTests
 {
     [Theory]
+    // 时区 Id（Windows 命名 + IANA 命名）→ 中文
+    [InlineData("China Standard Time", "zh-CN")]
+    [InlineData("Asia/Shanghai", "zh-CN")]
+    [InlineData("Taipei Standard Time", "zh-CN")]
+    [InlineData("Asia/Hong_Kong", "zh-CN")]
+    // 区域码 → 中文
+    [InlineData("CN", "zh-CN")]
+    [InlineData("HKG", "zh-CN")]
+    // 语言标签 → 中文
     [InlineData("zh-CN", "zh-CN")]
     [InlineData("zh-TW", "zh-CN")]
     [InlineData("zh", "zh-CN")]
+    // 非中文环境 → 英文
+    [InlineData("Pacific Standard Time", "en-US")]
+    [InlineData("Europe/London", "en-US")]
+    [InlineData("US", "en-US")]
     [InlineData("en-US", "en-US")]
-    [InlineData("en-GB", "en-US")]
-    public void Auto_FollowsSystemUiCulture(string uiCulture, string expected)
+    [InlineData("de-DE", "en-US")]
+    public void Auto_ResolvesFromTimeZoneAndRegion(string regionHint, string expected)
     {
-        var service = new LocalizationService("auto", uiCultureName: () => uiCulture);
+        var service = new LocalizationService("auto", regionHint: () => regionHint);
 
         Assert.Equal(expected, service.ResolvedLanguage);
         Assert.Equal(expected == "zh-CN", service.IsChinese);
     }
 
     [Fact]
-    public void Auto_FallsBackToEnglishForNonChineseSystem()
+    public void Auto_UsesTimeZoneFirst_NotUiLanguage()
     {
-        var service = new LocalizationService("auto", uiCultureName: () => "de-DE");
+        // 用户场景：系统语言是英文，但时区在中国 → 应显示中文。
+        var service = new LocalizationService("auto", regionHint: () => "China Standard Time");
+        Assert.Equal("zh-CN", service.ResolvedLanguage);
+
+        // 反过来：系统语言中文但时区在美国 → 显示英文。
+        var reversed = new LocalizationService("auto", regionHint: () => "Pacific Standard Time");
+        Assert.Equal("en-US", reversed.ResolvedLanguage);
+    }
+
+    [Fact]
+    public void Auto_FallsBackToEnglishForUnknownRegion()
+    {
+        var service = new LocalizationService("auto", regionHint: () => "");
 
         Assert.Equal("en-US", service.ResolvedLanguage);
+    }
+
+    [Fact]
+    public void DetectRegionHint_ReturnsNonEmptyOnRealMachine()
+    {
+        // 真实探测不应抛异常，且必须给出可用于判定的线索。
+        var hint = LocalizationService.DetectRegionHint();
+
+        Assert.False(string.IsNullOrWhiteSpace(hint));
+    }
+
+    [Theory]
+    [InlineData("China Standard Time", true)]
+    [InlineData("Asia/Shanghai", true)]
+    [InlineData("CN", true)]
+    [InlineData("156", true)]
+    [InlineData("zh-Hans-CN", true)]
+    [InlineData("Pacific Standard Time", false)]
+    [InlineData("US", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void IsChineseRegion_ClassifiesHints(string? hint, bool expected)
+    {
+        Assert.Equal(expected, LocalizationService.IsChineseRegion(hint));
     }
 
     [Theory]
     [InlineData("zh-CN", "zh-CN")]
     [InlineData("en-US", "en-US")]
-    public void ExplicitLanguage_WinsOverSystemCulture(string configured, string expected)
+    public void ExplicitLanguage_WinsOverRegion(string configured, string expected)
     {
-        // 系统是中文但用户显式选了英文（以及反过来），都必须尊重用户选择。
-        var service = new LocalizationService(configured, uiCultureName: () => "en-US");
+        // 无论时区如何，显式选择必须被尊重。
+        var service = new LocalizationService(configured, regionHint: () => "Pacific Standard Time");
         Assert.Equal(expected, service.ResolvedLanguage);
 
-        var reversed = new LocalizationService(configured, uiCultureName: () => "zh-CN");
+        var reversed = new LocalizationService(configured, regionHint: () => "China Standard Time");
         Assert.Equal(expected, reversed.ResolvedLanguage);
     }
 
@@ -67,8 +116,8 @@ public class LocalizationServiceTests
     [Fact]
     public void BothCatalogs_ResolveEveryKeyWithoutFallingBackToKeyName()
     {
-        var zh = new LocalizationService("zh-CN", uiCultureName: () => "zh-CN");
-        var en = new LocalizationService("en-US", uiCultureName: () => "en-US");
+        var zh = new LocalizationService("zh-CN", regionHint: () => "zh-CN");
+        var en = new LocalizationService("en-US", regionHint: () => "en-US");
 
         foreach (var key in LocalizationService.AllKeys)
         {
@@ -120,8 +169,8 @@ public class LocalizationServiceTests
     [Fact]
     public void Get_ProducesLanguageSpecificText()
     {
-        var zh = new LocalizationService("zh-CN", uiCultureName: () => "zh-CN");
-        var en = new LocalizationService("en-US", uiCultureName: () => "en-US");
+        var zh = new LocalizationService("zh-CN", regionHint: () => "zh-CN");
+        var en = new LocalizationService("en-US", regionHint: () => "en-US");
 
         Assert.Equal("全部清空", zh.Get("Island.ClearAll"));
         Assert.Equal("Clear all", en.Get("Island.ClearAll"));
@@ -133,8 +182,8 @@ public class LocalizationServiceTests
     {
         // P1-1 回归：MainWindow 的"忽略"tooltip 已改为绑定 DismissLabel，
         // 因此这个键必须在两种语言下都有非空且不同的值。
-        var zh = new LocalizationService("zh-CN", uiCultureName: () => "zh-CN");
-        var en = new LocalizationService("en-US", uiCultureName: () => "en-US");
+        var zh = new LocalizationService("zh-CN", regionHint: () => "zh-CN");
+        var en = new LocalizationService("en-US", regionHint: () => "en-US");
 
         Assert.Equal("忽略", zh.Get("Island.Dismiss"));
         Assert.Equal("Dismiss", en.Get("Island.Dismiss"));
@@ -144,17 +193,17 @@ public class LocalizationServiceTests
     [Fact]
     public void Format_FillsPlaceholders()
     {
-        var zh = new LocalizationService("zh-CN", uiCultureName: () => "zh-CN");
+        var zh = new LocalizationService("zh-CN", regionHint: () => "zh-CN");
         Assert.Equal("待处理任务 (7)", zh.Format("Island.Header", 7));
 
-        var en = new LocalizationService("en-US", uiCultureName: () => "en-US");
+        var en = new LocalizationService("en-US", regionHint: () => "en-US");
         Assert.Equal("Pending tasks (7)", en.Format("Island.Header", 7));
     }
 
     [Fact]
     public void Format_IgnoresExtraArgumentsInsteadOfThrowing()
     {
-        var zh = new LocalizationService("zh-CN", uiCultureName: () => "zh-CN");
+        var zh = new LocalizationService("zh-CN", regionHint: () => "zh-CN");
         // 参数多于占位符时 string.Format 会忽略多余的，绝不抛异常给 UI。
         Assert.Equal("待处理任务 (1)", zh.Format("Island.Header", 1, 2, 3));
     }
@@ -167,7 +216,7 @@ public class LocalizationServiceTests
         var service = new LocalizationService(
             "zh-CN",
             persist: persisted.Add,
-            uiCultureName: () => "zh-CN");
+            regionHint: () => "zh-CN");
         service.LanguageChanged += () => raised++;
 
         service.SetLanguage("en-US");
@@ -196,7 +245,7 @@ public class LocalizationServiceTests
         var service = new LocalizationService(
             "auto",
             persist: persisted.Add,
-            uiCultureName: () => "zh-CN");
+            regionHint: () => "zh-CN");
 
         // auto → zh-CN：解析结果不变，但用户选择变了，必须落盘。
         service.SetLanguage("zh-CN");
@@ -208,7 +257,7 @@ public class LocalizationServiceTests
     [Fact]
     public void SetLanguage_RevisionAdvancesForBindingRefresh()
     {
-        var service = new LocalizationService("zh-CN", persist: _ => { }, uiCultureName: () => "zh-CN");
+        var service = new LocalizationService("zh-CN", persist: _ => { }, regionHint: () => "zh-CN");
         var before = service.Revision;
 
         service.SetLanguage("en-US");
@@ -220,7 +269,7 @@ public class LocalizationServiceTests
     public void SetLanguage_PersistsRawNormalizedValue()
     {
         var persisted = new List<string>();
-        var service = new LocalizationService("zh-CN", persist: persisted.Add, uiCultureName: () => "zh-CN");
+        var service = new LocalizationService("zh-CN", persist: persisted.Add, regionHint: () => "zh-CN");
 
         service.SetLanguage("EN-us");
         Assert.Equal(["en-US"], persisted);

@@ -59,8 +59,8 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Tray.OpenConfig"] = "打开配置目录",
             ["Tray.OpenDiagnostics"] = "查看诊断日志",
             ["Tray.Exit"] = "退出 AgentCue",
-            ["Tray.Language"] = "语言 / Language",
-            ["Tray.LanguageAuto"] = "跟随系统 (Auto)",
+            ["Tray.Language"] = "语言",
+            ["Tray.LanguageAuto"] = "跟随系统",
             ["Tray.LanguageChinese"] = "简体中文",
             ["Tray.LanguageEnglish"] = "English",
 
@@ -141,8 +141,8 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Tray.OpenConfig"] = "Open config folder",
             ["Tray.OpenDiagnostics"] = "View diagnostics log",
             ["Tray.Exit"] = "Exit AgentCue",
-            ["Tray.Language"] = "Language / 语言",
-            ["Tray.LanguageAuto"] = "Follow system (Auto)",
+            ["Tray.Language"] = "Language",
+            ["Tray.LanguageAuto"] = "Match Windows",
             ["Tray.LanguageChinese"] = "简体中文",
             ["Tray.LanguageEnglish"] = "English",
 
@@ -195,22 +195,31 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Setup.HookDisabled"] = "Not mounted: install the tool and restart AgentCue to mount it automatically"
         };
 
-    private readonly Func<string> _uiCultureName;
+    private readonly Func<string> _regionHint;
     private readonly Action<string>? _persist;
     private string _configured;
     private string _resolved;
     private string _revision = "0";
 
+    /// <summary>
+    /// 构造本地化服务。
+    /// </summary>
+    /// <param name="configuredLanguage">配置值（<c>auto</c>/<c>zh-CN</c>/<c>en-US</c>）。</param>
+    /// <param name="persist">切换语言时的落盘回调。</param>
+    /// <param name="regionHint">
+    /// 区域线索来源（时区 Id / 区域码 / 语言标签）。默认按"时区优先"探测本机。
+    /// 测试通过注入它来隔离真实系统区域。
+    /// </param>
     public LocalizationService(
         string? configuredLanguage = null,
         Action<string>? persist = null,
-        Func<string>? uiCultureName = null)
+        Func<string>? regionHint = null)
     {
         _persist = persist;
-        _uiCultureName = uiCultureName
-            ?? (() => CultureInfo.CurrentUICulture.Name ?? string.Empty);
+        // 未注入时按"时区优先"探测用户区域（含中文时区/区域码/语言标签）。
+        _regionHint = regionHint ?? DetectRegionHint;
         _configured = Normalize(configuredLanguage);
-        _resolved = Resolve(_configured, _uiCultureName);
+        _resolved = Resolve(_configured, _regionHint);
     }
 
     /// <summary>全局单例。主进程内所有界面共用一份，保证切换后所有窗口同步刷新。</summary>
@@ -282,7 +291,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
     public void SetLanguage(string? language)
     {
         var normalized = Normalize(language);
-        var resolved = Resolve(normalized, _uiCultureName);
+        var resolved = Resolve(normalized, _regionHint);
         var configuredChanged = !string.Equals(normalized, _configured, StringComparison.Ordinal);
         var resolvedChanged = !string.Equals(resolved, _resolved, StringComparison.Ordinal);
 
@@ -334,8 +343,8 @@ public sealed class LocalizationService : INotifyPropertyChanged
         return Auto;
     }
 
-    /// <summary>按配置值与系统 UI 语言解析出实际语言。</summary>
-    public static string Resolve(string? configuredLanguage, Func<string>? uiCultureName = null)
+    /// <summary>按配置值与系统区域（时区）解析出实际语言。</summary>
+    public static string Resolve(string? configuredLanguage, Func<string>? regionHint = null)
     {
         var normalized = Normalize(configuredLanguage);
         if (normalized == ChineseSimplified || normalized == English)
@@ -343,9 +352,111 @@ public sealed class LocalizationService : INotifyPropertyChanged
             return normalized;
         }
 
-        var name = (uiCultureName ?? (() => CultureInfo.CurrentUICulture.Name ?? string.Empty))();
-        return IsChineseTag(name) ? ChineseSimplified : English;
+        // 用户显式选了 zh-CN / en-US 时直接返回，只有 auto 才做探测。
+        var hint = (regionHint ?? DetectRegionHint)();
+        return IsChineseRegion(hint) ? ChineseSimplified : English;
     }
+
+    /// <summary>
+    /// 探测用户所在区域，返回用于判定的字符串（形如 <c>China Standard Time</c> 或 <c>zh-CN</c>）。
+    /// <para>
+    /// 以**时区**为首要依据（用户明确要求"按用户设置的时区选择语言"），
+    /// 时区不可用时才依次回落到区域设置与 UI 语言，避免非交互 session 下抛异常。
+    /// </para>
+    /// </summary>
+    public static string DetectRegionHint()
+    {
+        // 1) 时区 Id：中文 Windows 为 "China Standard Time"，
+        //    IANA 风格（WSL/容器/部分环境）为 "Asia/Shanghai"。
+        try
+        {
+            var zone = TimeZoneInfo.Local;
+            if (!string.IsNullOrWhiteSpace(zone.Id))
+            {
+                return zone.Id;
+            }
+        }
+        catch (Exception)
+        {
+            // 继续回落。
+        }
+
+        // 2) 区域/地理信息：优先两字母国家码，其次三位数字码。
+        try
+        {
+            var region = RegionInfo.CurrentRegion;
+            if (!string.IsNullOrWhiteSpace(region.TwoLetterISORegionName))
+            {
+                return region.TwoLetterISORegionName;
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        // 3) 最后的兜底：UI 语言。
+        try
+        {
+            return CultureInfo.CurrentUICulture.Name ?? string.Empty;
+        }
+        catch (Exception)
+        {
+            return string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// 判定某个区域线索是否属于中文环境。
+    /// 覆盖：中文时区（China Standard Time / Asia/Shanghai 等）、
+    /// 中文区域码（CN / CHN）、中文语言标签（zh-*）。
+    /// </summary>
+    public static bool IsChineseRegion(string? regionHint)
+    {
+        if (string.IsNullOrWhiteSpace(regionHint))
+        {
+            return false;
+        }
+
+        var value = regionHint.Trim();
+        return ChineseTimeZoneIds.Contains(value)
+            || ChineseRegionCodes.Contains(value)
+            || IsChineseTag(value);
+    }
+
+    /// <summary>中文时区 Id（Windows 与时区数据库两种命名）。</summary>
+    private static readonly HashSet<string> ChineseTimeZoneIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "China Standard Time",
+        "Asia/Shanghai",
+        "Asia/Chongqing",
+        "Asia/Chungking",
+        "Asia/Harbin",
+        "Asia/Urumqi",
+        "Asia/Kashgar",
+        "Asia/Hong_Kong",
+        "Hong Kong Standard Time",
+        "Asia/Macau",
+        "Macao Standard Time",
+        "Asia/Taipei",
+        "Taipei Standard Time"
+    };
+
+    /// <summary>中文区域码：ISO 3166 两字母与三位数字形式。</summary>
+    private static readonly HashSet<string> ChineseRegionCodes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CN",
+        "CHN",
+        "HK",
+        "HKG",
+        "MO",
+        "MAC",
+        "TW",
+        "TWN",
+        "156",  // 中国
+        "344",  // 香港
+        "446",  // 澳门
+        "158"   // 台湾
+    };
 
     /// <summary>构造默认实例：从 <see cref="AppPaths.Current"/> 的配置读取并落盘。</summary>
     public static LocalizationService CreateDefault()

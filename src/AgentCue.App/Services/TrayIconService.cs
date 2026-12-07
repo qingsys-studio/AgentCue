@@ -64,13 +64,17 @@ internal sealed class TrayIconService : IDisposable
             CreateLanguageItem(LocalizationService.English)
         ];
         _menu = BuildMenu();
+        // 构造时就同步一次文本，否则首次右键前所有菜单项都是空字符串。
+        ApplyLanguageToMenu();
         _notifyIcon = new NotifyIcon
         {
             Icon = _icon,
-            Text = "AgentCue",
+            Text = _l10n.Get("Tray.Tooltip"),
             Visible = true,
             ContextMenuStrip = _menu
         };
+        // 菜单是懒绘制的，每次弹出前重建一遍，杜绝任何"切了语言但菜单没更新"的情况。
+        _menu.Opening += OnMenuOpening;
         _notifyIcon.BalloonTipClicked += OnBalloonTipClicked;
         _notifyIcon.DoubleClick += OnTrayDoubleClick;
         _viewModel.NotificationRaised += OnNotificationRaised;
@@ -106,17 +110,17 @@ internal sealed class TrayIconService : IDisposable
     private ContextMenuStrip BuildMenu()
     {
         var menu = new ContextMenuStrip();
-        menu.Items.Add(new ToolStripMenuItem(_l10n.Get("Tray.ToggleIsland"), null, (_, _) => _window.ToggleIslandVisibility()));
-        menu.Items.Add(new ToolStripMenuItem(_l10n.Get("Tray.EnvironmentCheck"), null, (_, _) => OpenSetupGuide()));
-        menu.Items.Add(new ToolStripMenuItem(_l10n.Get("Tray.ClearAll"), null, (_, _) => Run(_viewModel.ClearAllAsync)));
+        menu.Items.Add(CreateMenuItem(MenuKeys.ToggleIsland, (_, _) => _window.ToggleIslandVisibility()));
+        menu.Items.Add(CreateMenuItem(MenuKeys.EnvironmentCheck, (_, _) => OpenSetupGuide()));
+        menu.Items.Add(CreateMenuItem(MenuKeys.ClearAll, (_, _) => Run(_viewModel.ClearAllAsync)));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_autoStartItem);
-        menu.Items.Add(new ToolStripMenuItem(_l10n.Get("Tray.SendTest"), null, (_, _) => Run(SendTestNotificationAsync)));
-        menu.Items.Add(new ToolStripMenuItem(_l10n.Get("Tray.OpenConfig"), null, (_, _) => OpenConfigDirectory()));
-        menu.Items.Add(new ToolStripMenuItem(_l10n.Get("Tray.OpenDiagnostics"), null, (_, _) => OpenDiagnosticsLog()));
+        menu.Items.Add(CreateMenuItem(MenuKeys.SendTest, (_, _) => Run(SendTestNotificationAsync)));
+        menu.Items.Add(CreateMenuItem(MenuKeys.OpenConfig, (_, _) => OpenConfigDirectory()));
+        menu.Items.Add(CreateMenuItem(MenuKeys.OpenDiagnostics, (_, _) => OpenDiagnosticsLog()));
         menu.Items.Add(new ToolStripSeparator());
 
-        var languageMenu = new ToolStripMenuItem(_l10n.Get("Tray.Language"));
+        var languageMenu = new ToolStripMenuItem(_l10n.Get("Tray.Language")) { Tag = MenuKeys.Language };
         foreach (var item in _languageItems)
         {
             languageMenu.DropDownItems.Add(item);
@@ -124,13 +128,32 @@ internal sealed class TrayIconService : IDisposable
 
         menu.Items.Add(languageMenu);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(new ToolStripMenuItem(_l10n.Get("Tray.Exit"), null, (_, _) => _exit()));
+        menu.Items.Add(CreateMenuItem(MenuKeys.Exit, (_, _) => _exit()));
         return menu;
     }
 
+    /// <summary>创建带语义 Tag 的菜单项；文本在 <see cref="ApplyLanguageToMenu"/> 里按当前语言填充。</summary>
+    private static ToolStripMenuItem CreateMenuItem(string key, EventHandler onClick)
+    {
+        var item = new ToolStripMenuItem { Tag = key };
+        item.Click += onClick;
+        return item;
+    }
+
+    /// <summary>菜单弹出前刷新一次，保证文案与当前语言、自启状态始终一致。</summary>
+    private void OnMenuOpening(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        ApplyLanguageToMenu();
+    }
+
     /// <summary>
-    /// 语言切换后重建全部菜单文案与勾选状态，并刷新悬停提示。
-    /// 菜单是每次右键弹出时才绘制的，因此这里只需要把文本改掉。
+    /// 重建全部菜单文案与勾选状态。
+    /// 直接按控件树遍历定位，比按下标映射更不容易在增删菜单项时错位。
     /// </summary>
     private void ApplyLanguageToMenu()
     {
@@ -141,31 +164,23 @@ internal sealed class TrayIconService : IDisposable
 
         _notifyIcon.Text = _l10n.Get("Tray.Tooltip");
         _autoStartItem.Text = _l10n.Get("Tray.AutoStart");
+        _autoStartItem.Checked = _autoStart.IsEnabled();
 
-        var labels = new[]
+        foreach (ToolStripItem item in _menu.Items)
         {
-            _l10n.Get("Tray.ToggleIsland"),
-            _l10n.Get("Tray.EnvironmentCheck"),
-            _l10n.Get("Tray.ClearAll"),
-            null,
-            _l10n.Get("Tray.AutoStart"),
-            _l10n.Get("Tray.SendTest"),
-            _l10n.Get("Tray.OpenConfig"),
-            _l10n.Get("Tray.OpenDiagnostics"),
-            null,
-            _l10n.Get("Tray.Language"),
-            null,
-            _l10n.Get("Tray.Exit")
-        };
-
-        for (var i = 0; i < _menu.Items.Count && i < labels.Length; i++)
-        {
-            if (labels[i] is null)
+            if (item is not ToolStripMenuItem menuItem || menuItem.IsMdiWindowListEntry)
             {
                 continue;
             }
 
-            _menu.Items[i].Text = labels[i];
+            // 语言父菜单：自身文本单独本地化，其子项由下面统一处理。
+            if (string.Equals(menuItem.Tag as string, MenuKeys.Language, StringComparison.Ordinal))
+            {
+                menuItem.Text = _l10n.Get("Tray.Language");
+                continue;
+            }
+
+            menuItem.Text = MenuLabelFor(menuItem);
         }
 
         foreach (var item in _languageItems)
@@ -176,6 +191,44 @@ internal sealed class TrayIconService : IDisposable
         }
     }
 
+    /// <summary>
+    /// 按菜单项已有的语义映射到本地化键。
+    /// 通过 Tag 记录语义，避免用文本内容反查（文本会随语言变化）。
+    /// </summary>
+    private string MenuLabelFor(ToolStripMenuItem item)
+    {
+        var key = item.Tag as string;
+        var label = key switch
+        {
+            MenuKeys.ToggleIsland => _l10n.Get("Tray.ToggleIsland"),
+            MenuKeys.EnvironmentCheck => _l10n.Get("Tray.EnvironmentCheck"),
+            MenuKeys.ClearAll => _l10n.Get("Tray.ClearAll"),
+            MenuKeys.SendTest => _l10n.Get("Tray.SendTest"),
+            MenuKeys.OpenConfig => _l10n.Get("Tray.OpenConfig"),
+            MenuKeys.OpenDiagnostics => _l10n.Get("Tray.OpenDiagnostics"),
+            MenuKeys.Exit => _l10n.Get("Tray.Exit"),
+            _ => null
+        };
+
+        return label ?? item.Text ?? string.Empty;
+    }
+
+    private static class MenuKeys
+    {
+        public const string ToggleIsland = "menu.toggle-island";
+        public const string EnvironmentCheck = "menu.environment-check";
+        public const string ClearAll = "menu.clear-all";
+        public const string SendTest = "menu.send-test";
+        public const string OpenConfig = "menu.open-config";
+        public const string OpenDiagnostics = "menu.open-diagnostics";
+        public const string Language = "menu.language";
+        public const string Exit = "menu.exit";
+    }
+
+    /// <summary>
+    /// 语言项的显示名。三项各显示单一语言的自称（简体中文 / English），
+    /// 不使用 "中文 / English" 这类混排格式。
+    /// </summary>
     private string LanguageLabel(string language)
     {
         return language switch

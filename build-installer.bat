@@ -9,7 +9,7 @@ rem
 rem  流程：
 rem    1. 自包含单文件发布（免装 .NET 10 运行时）到 dist-installer\app\
 rem    2. 探测 Inno Setup 编译器 ISCC.exe
-rem    3. 编译 installer\AgentCue.iss -> dist-installer\AgentCue-Setup-1.0.0.exe
+rem    3. 编译 installer\AgentCue.iss -> dist-installer\AgentCue-Setup-0.0.1.exe
 rem
 rem  与 publish-dist.bat 的分工：
 rem    publish-dist.bat   日常快速调试，dist\ 下带 portable.flag 自隔离
@@ -22,7 +22,7 @@ rem    2 = 未检测到 Inno Setup（自包含程序目录已保留）
 rem    3 = ISCC 编译失败
 rem ===========================================================================
 
-set "APP_VERSION=1.0.0"
+set "APP_VERSION=0.0.1"
 set "STAGE_DIR=%~dp0dist-installer\app"
 set "SETUP_FILE=%~dp0dist-installer\AgentCue-Setup-%APP_VERSION%.exe"
 set "ISS_FILE=%~dp0installer\AgentCue.iss"

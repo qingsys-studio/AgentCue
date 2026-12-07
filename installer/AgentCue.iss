@@ -16,7 +16,7 @@
 ; ============================================================================
 
 #define AppName "AgentCue"
-#define AppVersion "1.0.0"
+#define AppVersion "0.0.1"
 #define AppPublisher "AgentCue"
 #define AppExeName "AgentCue.App.exe"
 #define AppId "{{8E4B2B5A-6C3D-4F1E-9A72-5D0C3E7B91A4}"
@@ -27,11 +27,11 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
-VersionInfoVersion=1.0.0.0
+VersionInfoVersion=0.0.1.0
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription={#AppName} 安装程序
 VersionInfoProductName={#AppName}
-VersionInfoProductVersion=1.0.0.0
+VersionInfoProductVersion=0.0.1.0
 
 ; 免管理员权限，按当前用户安装。
 PrivilegesRequired=lowest

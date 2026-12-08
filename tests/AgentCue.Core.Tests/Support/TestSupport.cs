@@ -14,7 +14,8 @@ internal static class EventFactory
         string title,
         string? subtitle = null,
         string routeType = "workspace",
-        Dictionary<string, string>? routePayload = null)
+        Dictionary<string, string>? routePayload = null,
+        string kind = AgentTaskKind.Completed)
     {
         return new AgentTaskEvent(
             eventId,
@@ -25,7 +26,8 @@ internal static class EventFactory
             state,
             timestamp,
             routeType,
-            routePayload ?? new Dictionary<string, string>());
+            routePayload ?? new Dictionary<string, string>(),
+            kind);
     }
 
     public static AgentTaskEvent Completed(

@@ -44,6 +44,7 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     private string _latestTitle = string.Empty;
     private string _latestSourceId = string.Empty;
     private string _latestChannelLabel = string.Empty;
+    private bool _latestIsActionRequired;
     private string _headerText;
     private string _badgeText = "0";
     private IReadOnlyList<AgentTaskEvent> _lastSnapshot = [];
@@ -116,6 +117,9 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
 
     public string CardDefaultSubtitle => _l10n.Get("Island.CardDefaultSubtitle");
 
+    /// <summary>待确认卡片角标文案（"等待确认" / "Action Required"）。</summary>
+    public string ActionRequiredBadge => _l10n.Get("State.ActionRequired");
+
     public string LatestTitle
     {
         get => _latestTitle;
@@ -133,6 +137,22 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         get => _latestChannelLabel;
         private set => SetField(ref _latestChannelLabel, value);
     }
+
+    /// <summary>
+    /// 队列内是否<em>存在任一</em>待确认项。收起成悬浮条时据此把徽标染成琥珀色：
+    /// 只看"最新一条"会漏判——最新是完成、次新是等确认时，用户看不到任何提示。
+    /// </summary>
+    public bool LatestIsActionRequired
+    {
+        get => _latestIsActionRequired;
+        private set => SetField(ref _latestIsActionRequired, value);
+    }
+
+    /// <summary>
+    /// 与 <see cref="LatestIsActionRequired"/> 同义的语义化别名，供 XAML 绑定使用。
+    /// 队列内只要有一条 <c>action-required</c> 就为 <c>true</c>。
+    /// </summary>
+    public bool HasActionRequired => _latestIsActionRequired;
 
     public string HeaderText
     {
@@ -303,6 +323,8 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(IdleHint));
         OnPropertyChanged(nameof(PillHint));
         OnPropertyChanged(nameof(CardDefaultSubtitle));
+        OnPropertyChanged(nameof(ActionRequiredBadge));
+        OnPropertyChanged(nameof(HasActionRequired));
 
         Tasks.Clear();
         foreach (var item in snapshot)
@@ -353,6 +375,14 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         LatestTitle = latest?.Title ?? string.Empty;
         LatestSourceId = latest?.SourceId ?? string.Empty;
         LatestChannelLabel = ChannelLabel(LatestSourceId);
+
+        // 只要队列里有任意一条待确认，收起态就应当提示——否则"完成"压在"等确认"之上时用户毫无感知。
+        var hasActionRequired = items.Any(item => item.IsActionRequired);
+        if (SetField(ref _latestIsActionRequired, hasActionRequired, nameof(LatestIsActionRequired)))
+        {
+            OnPropertyChanged(nameof(HasActionRequired));
+        }
+
         VisualState = AfterQueueChanged(VisualState, items.Count);
     }
 

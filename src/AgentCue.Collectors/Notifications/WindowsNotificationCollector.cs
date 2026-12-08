@@ -19,6 +19,7 @@ public sealed class WindowsNotificationCollector : IAgentCollector
     private readonly INotificationFeedProvider _provider;
     private readonly SelfNotificationSuppressor _suppressor;
     private readonly HashSet<string> _ignoredAppIds;
+    private readonly HashSet<string> _completedOnlySuppressedAppIds;
 
     private CancellationTokenSource? _cts;
     private Task? _loop;
@@ -28,7 +29,8 @@ public sealed class WindowsNotificationCollector : IAgentCollector
         INotificationFeedProvider? provider = null,
         ToastPayloadParser? parser = null,
         SelfNotificationSuppressor? suppressor = null,
-        IEnumerable<string>? ignoredAppIds = null)
+        IEnumerable<string>? ignoredAppIds = null,
+        IEnumerable<string>? completedOnlySuppressedAppIds = null)
     {
         ArgumentNullException.ThrowIfNull(rules);
         _diagnostics = rules.EnableDiagnosticsLog;
@@ -36,8 +38,10 @@ public sealed class WindowsNotificationCollector : IAgentCollector
         _provider = provider ?? ResolveProvider(rules);
         _suppressor = suppressor ?? new SelfNotificationSuppressor();
         _ignoredAppIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        _completedOnlySuppressedAppIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         EngineName = _provider.EngineName;
         IgnoreAppIds(ignoredAppIds);
+        SuppressCompletedOnly(completedOnlySuppressedAppIds);
     }
 
     public string Id => "windows-notification";
@@ -49,6 +53,9 @@ public sealed class WindowsNotificationCollector : IAgentCollector
 
     /// <summary>当前被忽略的应用标识（已被其他通道覆盖，例如已启用的 Cursor 钩子）。</summary>
     public IReadOnlyCollection<string> IgnoredAppIds => _ignoredAppIds;
+
+    /// <summary>只抑制"完成类"通知的应用标识（等待操作类仍然放行）。</summary>
+    public IReadOnlyCollection<string> CompletedOnlySuppressedAppIds => _completedOnlySuppressedAppIds;
 
     public event AgentTaskEventHandler? EventProduced;
 
@@ -88,31 +95,78 @@ public sealed class WindowsNotificationCollector : IAgentCollector
         }
     }
 
-    /// <summary>判断某个应用标识是否已被其他通道覆盖。</summary>
-    public bool IsIgnored(string? appId)
+    /// <summary>
+    /// 按语义精准抑制：这些应用标识的"完成类"通知会被丢弃，
+    /// 但"等待用户操作"（<c>action-required</c>）的通知必须放行。
+    /// <para>
+    /// 典型场景：Cursor 启用 stop 钩子后，其完成通知会与钩子重复；
+    /// 但 Cursor 的审批 / 选择系统提醒没有对应的钩子事件，
+    /// 若一并按应用整体屏蔽，用户就再也看不到"等你批准"的弹窗。
+    /// </para>
+    /// </summary>
+    public void SuppressCompletedOnly(IEnumerable<string>? appIds)
     {
-        if (string.IsNullOrWhiteSpace(appId) || _ignoredAppIds.Count == 0)
+        if (appIds is null)
+        {
+            return;
+        }
+
+        foreach (var appId in appIds)
+        {
+            if (string.IsNullOrWhiteSpace(appId))
+            {
+                continue;
+            }
+
+            var trimmed = appId.Trim();
+            if (!_completedOnlySuppressedAppIds.Add(trimmed))
+            {
+                continue;
+            }
+
+            DiagnosticLog.Write("notification", "suppress-completed-only appId=" + trimmed, _diagnostics);
+        }
+    }
+
+    /// <summary>判断某个应用标识是否只抑制完成类通知。</summary>
+    public bool IsCompletedOnlySuppressed(string? appId)
+    {
+        return MatchesAny(_completedOnlySuppressedAppIds, appId);
+    }
+
+    /// <summary>
+    /// 应用标识匹配：精确命中，或按子串双向匹配（兼容 <c>Anysphere.Cursor</c> /
+    /// <c>Anysphere.Cursor.App</c> 这类包标识形态）。
+    /// </summary>
+    private static bool MatchesAny(HashSet<string> set, string? appId)
+    {
+        if (string.IsNullOrWhiteSpace(appId) || set.Count == 0)
         {
             return false;
         }
 
         var application = appId.Trim();
-        if (_ignoredAppIds.Contains(application))
+        if (set.Contains(application))
         {
             return true;
         }
 
-        // 兼容包标识形态：Microsoft.xxx!App、Anysphere.Cursor.App 等按子串匹配。
-        foreach (var ignored in _ignoredAppIds)
+        foreach (var candidate in set)
         {
-            if (application.Contains(ignored, StringComparison.OrdinalIgnoreCase)
-                || ignored.Contains(application, StringComparison.OrdinalIgnoreCase))
+            if (application.Contains(candidate, StringComparison.OrdinalIgnoreCase)
+                || candidate.Contains(application, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>判断某个应用标识是否已被其他通道覆盖。</summary>
+    public bool IsIgnored(string? appId)
+    {
+        return MatchesAny(_ignoredAppIds, appId);
     }
 
     public Task StartAsync(CancellationToken ct)
@@ -193,6 +247,22 @@ public sealed class WindowsNotificationCollector : IAgentCollector
         }
 
         var toast = result.Toast;
+
+        // 语义精准去重：Cursor 完成类通知与 stop 钩子重复，但审批/选择类通知没有钩子替代，
+        // 必须放行；诊断日志里两者用不同标记区分，便于排查"为什么没提醒"。
+        var completedOnlySuppressed = IsCompletedOnlySuppressed(raw.AppId);
+        var isActionRequired = AgentTaskKind.IsActionRequired(toast.Kind);
+        if (completedOnlySuppressed && !isActionRequired)
+        {
+            LogHandled(raw, toast.Title, "suppressed=cursor-completed");
+            return Task.CompletedTask;
+        }
+
+        if (completedOnlySuppressed)
+        {
+            LogHandled(raw, toast.Title, "released=cursor-action-required kind=" + toast.Kind);
+        }
+
         var contextKey = "toast:" + raw.Id.ToString(CultureInfo.InvariantCulture);
         var evt = new AgentTaskEvent(
             Guid.NewGuid().ToString("N"),
@@ -203,7 +273,8 @@ public sealed class WindowsNotificationCollector : IAgentCollector
             AgentTaskState.Completed,
             raw.ArrivalTime == default ? DateTimeOffset.UtcNow : raw.ArrivalTime,
             toast.RouteType,
-            new Dictionary<string, string>(toast.RoutePayload, StringComparer.Ordinal));
+            new Dictionary<string, string>(toast.RoutePayload, StringComparer.Ordinal),
+            AgentTaskKind.Normalize(toast.Kind));
 
         try
         {

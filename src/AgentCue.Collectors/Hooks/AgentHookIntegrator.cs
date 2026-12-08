@@ -3,6 +3,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AgentCue.Core.Diagnostics;
+using AgentCue.Core.Models;
 
 namespace AgentCue.Collectors.Hooks;
 
@@ -14,6 +15,20 @@ public sealed class AgentHookIntegrator
 {
     public const string BackupSuffix = ".agentcue.bak";
     public const string SelfExecutableName = "AgentCue.App.exe";
+
+    /// <summary>
+    /// Claude Code 的 Notification 钩子匹配的事件：权限询问、补充信息询问、智能体需要输入。
+    /// 这三个事件都意味着"轮到用户操作"，因此统一以 <c>action-required</c> 上报。
+    /// </summary>
+    public const string ClaudeNotificationMatcher = "permission_prompt|elicitation_dialog|agent_needs_input";
+
+    /// <summary>Claude Code 官方事件名使用大写 <c>Stop</c> / <c>Notification</c>；清理时还会兼容小写历史键。</summary>
+    public const string StopKey = "Stop";
+
+    public const string NotificationKey = "Notification";
+
+    /// <summary>官方命令型 hook 的 <c>type</c> 取值。</summary>
+    public const string CommandHookType = "command";
 
     private static readonly JsonSerializerOptions WriteOptions = new()
     {
@@ -72,6 +87,31 @@ public sealed class AgentHookIntegrator
             + " --window-hint " + windowHint;
     }
 
+    /// <summary>
+    /// 构造等待用户确认时使用的 <c>--emit</c> 命令。除 <c>--kind action-required</c> 外
+    /// 与完成钩子完全一致，保证路由与上下文解析走同一条路径。
+    /// </summary>
+    public string BuildActionRequiredCommand(string source, string route)
+    {
+        return "\"" + _executablePath + "\" --emit --source " + source + " --route " + route
+            + " --kind " + AgentTaskKind.ActionRequired;
+    }
+
+    /// <summary>
+    /// Claude Code <c>Stop</c> 钩子的规范命令（不含 <c>--window-hint</c>）：
+    /// 路由固定为 terminal，窗口线索由 <c>--emit</c> 现场探测，无需外部再传。
+    /// </summary>
+    public string BuildClaudeStopCommand()
+    {
+        return "\"" + _executablePath + "\" --emit --source claude --route terminal";
+    }
+
+    /// <summary>Claude Code <c>Notification</c> 钩子的规范命令：在完成命令基础上追加待确认语义。</summary>
+    public string BuildClaudeNotificationCommand()
+    {
+        return BuildClaudeStopCommand() + " --kind " + AgentTaskKind.ActionRequired;
+    }
+
     public static string? TryReadCommand(JsonNode? node)
     {
         if (node is not JsonObject obj || obj["command"] is not JsonValue value)
@@ -127,8 +167,13 @@ public sealed class AgentHookIntegrator
 
         // 用 terminal 路由：传统 PowerShell 与多开 Windows Terminal 都能精准定位到对应窗口，
         // 比只按进程名匹配的 app-window 更可靠。旧的 app-window 条目会被自动迁移。
-        var desired = BuildEmitCommand("claude", "terminal", "WindowsTerminal");
-        return MergeStopHook(ClaudeSettingsPath, desired, ensureVersion: false);
+        var stopCommand = BuildClaudeStopCommand();
+
+        // 除 Stop 之外，还要挂官方 Notification 钩子：Claude Code 的权限询问 / 补充信息询问
+        // 不是"任务完成"，而是"等你操作"，必须单独以 action-required 上报，
+        // 否则用户在终端里干等到超时也不会收到任何提醒。
+        var notificationCommand = BuildClaudeNotificationCommand();
+        return MergeClaudeHooks(ClaudeSettingsPath, stopCommand, notificationCommand);
     }
 
     /// <summary>
@@ -157,8 +202,367 @@ public sealed class AgentHookIntegrator
 
     private bool MergeStopHook(string path, string desiredCommand, bool ensureVersion)
     {
-        JsonObject root;
-        var existed = File.Exists(path);
+        return MergeFlatStopHook(path, ensureVersion, desiredCommand);
+    }
+
+    /// <summary>
+    /// Cursor 的 <c>hooks.json</c> 使用扁平结构（数组元素直接是 <c>{ "command": ... }</c>），
+    /// 这里保持原样不动；只有 Claude Code 走官方两层嵌套格式。
+    /// </summary>
+    private bool MergeFlatStopHook(string path, bool ensureVersion, string desiredCommand)
+    {
+        if (!TryLoadRootObject(path, ensureVersion, out var root, out var existed))
+        {
+            return false;
+        }
+
+        if (!TryGetHooksObject(root, out var hooks))
+        {
+            return false;
+        }
+
+        if (!MergeCommandArray(hooks, "stop", desiredCommand, matcher: null, path, out var changed))
+        {
+            return false;
+        }
+
+        if (changed || !existed)
+        {
+            WriteJson(path, root, existed);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Claude Code (<c>~/.claude/settings.json</c>) 的钩子托管：
+    /// 严格按官方两层嵌套格式维护 <c>hooks.Stop</c> 与 <c>hooks.Notification</c>。
+    /// <list type="bullet">
+    ///   <item>旧版 AgentCue 写入的小写 <c>stop</c> 条目会被迁移清理（仅清 AgentCue 条目）。</item>
+    ///   <item>旧版扁平条目（<c>{ "command": ... }</c> / <c>{ "matcher": ..., "command": ... }</c>）
+    ///         就地升级为嵌套格式，不会留下重复项。</item>
+    ///   <item>用户在同一数组或同一 matcher 组里配置的自有 hook 一律保留。</item>
+    /// </list>
+    /// </summary>
+    private bool MergeClaudeHooks(string path, string stopCommand, string notificationCommand)
+    {
+        if (!TryLoadRootObject(path, ensureVersion: false, out var root, out var existed))
+        {
+            return false;
+        }
+
+        if (!TryGetHooksObject(root, out var hooks))
+        {
+            return false;
+        }
+
+        var changed = MigrateLegacyClaudeStopKey(hooks);
+
+        if (!MergeClaudeEvent(hooks, StopKey, stopCommand, matcher: null, path, out var stopChanged))
+        {
+            return false;
+        }
+
+        if (!MergeClaudeEvent(
+                hooks,
+                NotificationKey,
+                notificationCommand,
+                ClaudeNotificationMatcher,
+                path,
+                out var notificationChanged))
+        {
+            return false;
+        }
+
+        changed |= stopChanged | notificationChanged;
+        if (changed || !existed)
+        {
+            WriteJson(path, root, existed);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// 旧版把小写 <c>stop</c> 当作事件键写入（官方是大写 <c>Stop</c>）。
+    /// 这里只摘掉其中的 AgentCue 条目；如果清空后整个键就是历史残留，则一并删除，
+    /// 避免与官方 <c>Stop</c> 并存让用户困惑。用户自己的其它条目原样保留。
+    /// </summary>
+    private static bool MigrateLegacyClaudeStopKey(JsonObject hooks)
+    {
+        if (hooks["stop"] is not JsonArray legacy)
+        {
+            return false;
+        }
+
+        var removed = false;
+        for (var i = legacy.Count - 1; i >= 0; i--)
+        {
+            if (legacy[i] is JsonObject entry && StripAgentCueFromEntry(entry))
+            {
+                removed = true;
+                if (IsEntryEmpty(entry))
+                {
+                    legacy.RemoveAt(i);
+                }
+            }
+        }
+
+        if (removed && legacy.Count == 0)
+        {
+            hooks.Remove("stop");
+        }
+
+        return removed;
+    }
+
+    /// <summary>
+    /// 幂等维护一个 Claude 事件数组（<c>Stop</c> / <c>Notification</c>）。
+    /// 所有 AgentCue 条目（含旧扁平形态）先摘除，再写入一条规范的嵌套分组；
+    /// 第一个被摘除的槽位用于回填，保证数组顺序稳定、不产生重复项。
+    /// </summary>
+    private bool MergeClaudeEvent(
+        JsonObject hooks,
+        string key,
+        string desiredCommand,
+        string? matcher,
+        string path,
+        out bool changed)
+    {
+        changed = false;
+        JsonArray array;
+        if (hooks[key] is null)
+        {
+            array = new JsonArray();
+            hooks[key] = array;
+        }
+        else if (hooks[key] is JsonArray existing)
+        {
+            array = existing;
+        }
+        else
+        {
+            _log(Path.GetFileName(path) + " 的 hooks." + key + " 不是数组，已中止写入。");
+            return false;
+        }
+
+        // 已经是唯一且规范的条目：完全不动，连写盘都省掉（幂等 + 不刷 mtime）。
+        if (TryFindSingleManagedSlot(array, out var onlySlot)
+            && array[onlySlot] is JsonObject only
+            && IsDesiredGroup(only, desiredCommand, matcher))
+        {
+            return true;
+        }
+
+        var slot = -1;
+        for (var i = 0; i < array.Count; i++)
+        {
+            if (array[i] is not JsonObject entry || !IsAgentCueEntry(entry))
+            {
+                continue;
+            }
+
+            StripAgentCueFromEntry(entry);
+            changed = true;
+
+            if (IsEntryEmpty(entry))
+            {
+                array.RemoveAt(i);
+                if (slot < 0)
+                {
+                    slot = i;
+                }
+
+                i--;
+            }
+        }
+
+        var group = BuildNestedGroup(desiredCommand, matcher);
+        if (slot >= 0 && slot <= array.Count)
+        {
+            array.Insert(slot, group);
+        }
+        else
+        {
+            array.Add(group);
+        }
+
+        changed = true;
+        return true;
+    }
+
+    /// <summary>找出数组中唯一的 AgentCue 条目下标；多于一个说明需要去重。</summary>
+    private static bool TryFindSingleManagedSlot(JsonArray array, out int slot)
+    {
+        slot = -1;
+        for (var i = 0; i < array.Count; i++)
+        {
+            if (array[i] is not JsonObject entry || !IsAgentCueEntry(entry))
+            {
+                continue;
+            }
+
+            if (slot >= 0)
+            {
+                slot = -1;
+                return false;
+            }
+
+            slot = i;
+        }
+
+        return slot >= 0;
+    }
+
+    /// <summary>构造官方两层嵌套分组：<c>{ "matcher": ..., "hooks": [ { "type": "command", "command": ... } ] }</c>。</summary>
+    private static JsonObject BuildNestedGroup(string desiredCommand, string? matcher)
+    {
+        var innerHook = new JsonObject
+        {
+            ["type"] = CommandHookType,
+            ["command"] = desiredCommand
+        };
+
+        var group = new JsonObject();
+        if (matcher is not null)
+        {
+            group["matcher"] = matcher;
+        }
+
+        group["hooks"] = new JsonArray(innerHook);
+        return group;
+    }
+
+    /// <summary>条目是否正好是我们想要的标准形态（无扁平命令、单条 command 内层 hook、matcher 一致）。</summary>
+    private static bool IsDesiredGroup(JsonObject entry, string desiredCommand, string? matcher)
+    {
+        if (entry.ContainsKey("command"))
+        {
+            return false;
+        }
+
+        var entryMatcher = TryReadMatcher(entry);
+        if (matcher is null ? entryMatcher is not null : !string.Equals(entryMatcher, matcher, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (entry["hooks"] is not JsonArray inner || inner.Count != 1 || inner[0] is not JsonObject hook)
+        {
+            return false;
+        }
+
+        return string.Equals(TryReadType(hook), CommandHookType, StringComparison.Ordinal)
+            && string.Equals(TryReadCommand(hook), desiredCommand, StringComparison.Ordinal);
+    }
+
+    public static string? TryReadType(JsonNode? node)
+    {
+        if (node is not JsonObject obj || obj["type"] is not JsonValue value)
+        {
+            return null;
+        }
+
+        return value.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text) ? text : null;
+    }
+
+    /// <summary>
+    /// 读取条目里的所有命令：既支持扁平 <c>{ "command": ... }</c>，
+    /// 也支持官方嵌套 <c>{ "hooks": [ { "type": "command", "command": ... } ] }</c>。
+    /// </summary>
+    public static IReadOnlyList<string> ReadEntryCommands(JsonNode? node)
+    {
+        if (node is not JsonObject obj)
+        {
+            return [];
+        }
+
+        var commands = new List<string>();
+        if (TryReadCommand(obj) is { } flat)
+        {
+            commands.Add(flat);
+        }
+
+        if (obj["hooks"] is JsonArray inner)
+        {
+            foreach (var hook in inner)
+            {
+                if (TryReadCommand(hook) is { } nested)
+                {
+                    commands.Add(nested);
+                }
+            }
+        }
+
+        return commands;
+    }
+
+    /// <summary>条目里是否含有 AgentCue 托管的命令（扁平或嵌套任一形态）。</summary>
+    public static bool IsAgentCueEntry(JsonNode? node)
+    {
+        foreach (var command in ReadEntryCommands(node))
+        {
+            if (IsAgentCueCommand(command))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 从条目中摘掉 AgentCue 命令（扁平字段或嵌套内层 hook），返回是否真的删了东西。
+    /// 用户自己的命令一律不动。
+    /// </summary>
+    private static bool StripAgentCueFromEntry(JsonObject entry)
+    {
+        var removed = false;
+
+        if (IsAgentCueCommand(TryReadCommand(entry)))
+        {
+            entry.Remove("command");
+            removed = true;
+        }
+
+        if (entry["hooks"] is JsonArray inner)
+        {
+            for (var i = inner.Count - 1; i >= 0; i--)
+            {
+                if (IsAgentCueCommand(TryReadCommand(inner[i])))
+                {
+                    inner.RemoveAt(i);
+                    removed = true;
+                }
+            }
+        }
+
+        return removed;
+    }
+
+    /// <summary>
+    /// 条目是否已无实质内容（只剩我们写的空壳键）。
+    /// 用户若在同一分组里加了别的字段，就视为用户数据、整体保留。
+    /// </summary>
+    private static bool IsEntryEmpty(JsonObject entry)
+    {
+        if (!string.IsNullOrWhiteSpace(TryReadCommand(entry)))
+        {
+            return false;
+        }
+
+        if (entry["hooks"] is JsonArray inner && inner.Count > 0)
+        {
+            return false;
+        }
+
+        return entry.All(pair => pair.Key is "hooks" or "matcher" or "type");
+    }
+
+    /// <summary>解析 JSON 根对象；失败或根节点不是对象时返回 <c>false</c>（并记日志）。</summary>
+    private bool TryLoadRootObject(string path, bool ensureVersion, out JsonObject root, out bool existed)
+    {
+        existed = File.Exists(path);
         if (!existed)
         {
             root = new JsonObject();
@@ -166,43 +570,76 @@ public sealed class AgentHookIntegrator
             {
                 root["version"] = 1;
             }
+
+            return true;
+        }
+
+        JsonNode? parsed;
+        try
+        {
+            parsed = JsonNode.Parse(
+                File.ReadAllText(path),
+                documentOptions: new JsonDocumentOptions
+                {
+                    CommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true
+                });
+        }
+        catch (JsonException ex)
+        {
+            _log(Path.GetFileName(path) + " 解析失败，已中止写入: " + ex.Message);
+            root = new JsonObject();
+            return false;
+        }
+
+        if (parsed is not JsonObject existing)
+        {
+            _log(Path.GetFileName(path) + " 根节点不是对象，已中止写入。");
+            root = new JsonObject();
+            return false;
+        }
+
+        root = existing;
+        return true;
+    }
+
+    /// <summary>
+    /// 幂等维护一个 "由 AgentCue 管理的命令数组"（扁平结构，Cursor 用）。
+    /// </summary>
+    /// <param name="hooks">已确认是对象的 <c>hooks</c> 节点。</param>
+    /// <param name="key">数组键名（<c>stop</c> / <c>Notification</c>）。</param>
+    /// <param name="desiredCommand">期望写入的完整命令行。</param>
+    /// <param name="matcher">非空时同时维护 <c>matcher</c> 字段。</param>
+    /// <param name="path">仅用于日志中的文件名。</param>
+    /// <param name="changed">是否需要把结果写回磁盘（内容确实变化时才写，保证幂等且不刷 mtime）。</param>
+    /// <returns>结构合法且可以继续时返回 <c>true</c>。</returns>
+    private bool MergeCommandArray(
+        JsonObject hooks,
+        string key,
+        string desiredCommand,
+        string? matcher,
+        string path,
+        out bool changed)
+    {
+        changed = false;
+        JsonArray array;
+        if (hooks[key] is null)
+        {
+            array = new JsonArray();
+            hooks[key] = array;
+        }
+        else if (hooks[key] is JsonArray existing)
+        {
+            array = existing;
         }
         else
         {
-            JsonNode? parsed;
-            try
-            {
-                parsed = JsonNode.Parse(
-                    File.ReadAllText(path),
-                    documentOptions: new JsonDocumentOptions
-                    {
-                        CommentHandling = JsonCommentHandling.Skip,
-                        AllowTrailingCommas = true
-                    });
-            }
-            catch (JsonException ex)
-            {
-                _log(Path.GetFileName(path) + " 解析失败，已中止写入: " + ex.Message);
-                return false;
-            }
-
-            if (parsed is not JsonObject existing)
-            {
-                _log(Path.GetFileName(path) + " 根节点不是对象，已中止写入。");
-                return false;
-            }
-
-            root = existing;
-        }
-
-        if (!TryGetStopArray(root, out var stop))
-        {
+            _log(Path.GetFileName(path) + " 的 hooks." + key + " 不是数组，已中止写入。");
             return false;
         }
 
         var matched = false;
-        var changed = false;
-        foreach (var node in stop)
+        foreach (var node in array)
         {
             var command = TryReadCommand(node);
             if (!IsAgentCueCommand(command))
@@ -211,58 +648,62 @@ public sealed class AgentHookIntegrator
             }
 
             matched = true;
-            if (string.Equals(command, desiredCommand, StringComparison.Ordinal))
+            if (!string.Equals(command, desiredCommand, StringComparison.Ordinal))
             {
-                continue;
+                node!["command"] = desiredCommand;
+                changed = true;
             }
 
-            node!["command"] = desiredCommand;
-            changed = true;
-        }
-
-        if (matched && !changed)
-        {
-            return true;
+            if (matcher is not null
+                && !string.Equals(TryReadMatcher(node), matcher, StringComparison.Ordinal))
+            {
+                node!["matcher"] = matcher;
+                changed = true;
+            }
         }
 
         if (!matched)
         {
-            stop.Add(new JsonObject { ["command"] = desiredCommand });
+            var entry = matcher is null
+                ? new JsonObject { ["command"] = desiredCommand }
+                : new JsonObject { ["matcher"] = matcher, ["command"] = desiredCommand };
+            array.Add(entry);
+            changed = true;
         }
 
-        WriteJson(path, root, existed);
         return true;
     }
 
-    private bool TryGetStopArray(JsonObject root, out JsonArray stop)
+    public static string? TryReadMatcher(JsonNode? node)
     {
-        stop = new JsonArray();
+        if (node is not JsonObject obj || obj["matcher"] is not JsonValue value)
+        {
+            return null;
+        }
+
+        return value.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text) ? text : null;
+    }
+
+    /// <summary>
+    /// 取（必要时创建）<c>hooks</c> 对象。结构被外部改成非对象时记日志并返回 <c>false</c>。
+    /// </summary>
+    private bool TryGetHooksObject(JsonObject root, out JsonObject hooks)
+    {
         if (root["hooks"] is null)
         {
-            var hooks = new JsonObject { ["stop"] = stop };
+            hooks = new JsonObject();
             root["hooks"] = hooks;
             return true;
         }
 
-        if (root["hooks"] is not JsonObject hooksObject)
+        if (root["hooks"] is not JsonObject existing)
         {
             _log("hooks 节点不是对象，已中止写入。");
+            hooks = new JsonObject();
             return false;
         }
 
-        if (hooksObject["stop"] is null)
-        {
-            hooksObject["stop"] = stop;
-            return true;
-        }
-
-        if (hooksObject["stop"] is not JsonArray existing)
-        {
-            _log("stop 钩子不是数组，已中止写入。");
-            return false;
-        }
-
-        stop = existing;
+        hooks = existing;
         return true;
     }
 
@@ -302,8 +743,16 @@ public sealed class AgentHookIntegrator
     }
 
     /// <summary>
-    /// 从 <c>hooks.stop</c>（Claude 用大写的 <c>Stop</c> 也一并处理）中移除 AgentCue 条目。
-    /// 只删命中的元素，其余钩子与整个文件的其他字段原样保留。
+    /// 移除 <c>hooks.stop</c> / <c>Stop</c> / <c>Notification</c> / <c>notification</c> 中的 AgentCue 条目。
+    /// <para>
+    /// 同时识别两种形态：
+    /// <list type="bullet">
+    ///   <item>旧版扁平条目（Cursor 形态、以及 Claude 的历史残留）：整条即 AgentCue 的命令，直接移除。</item>
+    ///   <item>新版嵌套分组：只摘内层 <c>hooks[]</c> 里命中的命令；仍有用户自有 hook 时整组保留，
+    ///         内层被摘空则把外层分组对象一并移除，不留空壳。</item>
+    /// </list>
+    /// 文件其它字段原样保留。
+    /// </para>
     /// </summary>
     internal static bool PruneStopArray(JsonObject root)
     {
@@ -313,20 +762,27 @@ public sealed class AgentHookIntegrator
         }
 
         var removedAny = false;
-        foreach (var key in new[] { "stop", "Stop" })
+        foreach (var key in new[] { "stop", "Stop", "Notification", "notification" })
         {
-            if (hooks[key] is not JsonArray stop)
+            if (hooks[key] is not JsonArray array)
             {
                 continue;
             }
 
             // 倒序删除，避免索引位移。
-            for (var i = stop.Count - 1; i >= 0; i--)
+            for (var i = array.Count - 1; i >= 0; i--)
             {
-                if (IsAgentCueCommand(TryReadCommand(stop[i])))
+                if (array[i] is not JsonObject entry || !StripAgentCueFromEntry(entry))
                 {
-                    stop.RemoveAt(i);
-                    removedAny = true;
+                    continue;
+                }
+
+                removedAny = true;
+
+                // 整条 / 分组已无 AgentCue 内容：移除该元素，避免残留空壳对象。
+                if (IsEntryEmpty(entry))
+                {
+                    array.RemoveAt(i);
                 }
             }
         }
@@ -452,9 +908,46 @@ public sealed class AgentHookIntegrator
             // 备份失败不阻断清理。
         }
 
+        WriteTempThenMove(path, content);
+    }
+
+    /// <summary>
+    /// 先写同目录临时文件再原子替换。<c>File.Move</c> 失败（目标只读 / 被占用）时
+    /// 在 <c>finally</c> 里静默删除残留的 <c>.tmp</c>，绝不给用户目录留下垃圾文件。
+    /// </summary>
+    private static void WriteTempThenMove(string path, string content)
+    {
         var temp = path + ".tmp";
-        File.WriteAllText(temp, content, new UTF8Encoding(false));
-        File.Move(temp, path, overwrite: true);
+        var moved = false;
+        try
+        {
+            File.WriteAllText(temp, content, new UTF8Encoding(false));
+            File.Move(temp, path, overwrite: true);
+            moved = true;
+        }
+        finally
+        {
+            if (!moved)
+            {
+                TryDeleteQuietly(temp);
+            }
+        }
+    }
+
+    /// <summary>尽最大努力删除文件：任何异常都吞掉，清理失败不能影响主流程。</summary>
+    private static void TryDeleteQuietly(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception)
+        {
+            // 清理是"尽力而为"，失败也不改变调用方的结果。
+        }
     }
 
     private void WriteJson(string path, JsonObject root, bool backup)
@@ -467,12 +960,17 @@ public sealed class AgentHookIntegrator
 
         if (backup)
         {
-            File.Copy(path, path + BackupSuffix, overwrite: true);
+            try
+            {
+                File.Copy(path, path + BackupSuffix, overwrite: true);
+            }
+            catch (Exception)
+            {
+                // 备份失败不阻断写入：与 WriteTextAtomically 保持一致。
+            }
         }
 
-        var temp = path + ".tmp";
-        File.WriteAllText(temp, root.ToJsonString(WriteOptions), new UTF8Encoding(false));
-        File.Move(temp, path, overwrite: true);
+        WriteTempThenMove(path, root.ToJsonString(WriteOptions));
     }
 
     private bool TryIntegrateCodex()
@@ -529,9 +1027,8 @@ public sealed class AgentHookIntegrator
             File.Copy(path, path + BackupSuffix, overwrite: true);
         }
 
-        var temp = path + ".tmp";
-        File.WriteAllText(temp, builder.ToString(), new UTF8Encoding(false));
-        File.Move(temp, path, overwrite: true);
+        // 同样走"临时文件 + finally 清理"：失败的写入不会在用户 .codex 目录留下 .tmp。
+        WriteTempThenMove(path, builder.ToString());
         _log("codex notify 已写入当前可执行文件");
         return true;
     }

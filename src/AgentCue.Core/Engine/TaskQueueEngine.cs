@@ -7,6 +7,11 @@ namespace AgentCue.Core.Engine;
 /// <summary>
 /// 线程安全的待办队列。相同 <c>SourceId + ContextKey</c> 的 <see cref="AgentTaskState.Completed"/>
 /// 事件以最新一条的时间戳为锚：时间差小于防抖窗口则原位替换，否则追加为新项。
+/// <para>
+/// 合并只按来源与会话判定，不比较 <see cref="AgentTaskEvent.Kind"/>：
+/// 同一会话在秒级内可能由"完成"翻转为"等待确认"，那是同一件事的最新状态，
+/// 必须允许更新而不是各留一张卡片。
+/// </para>
 /// </summary>
 public sealed class TaskQueueEngine
 {
@@ -158,16 +163,26 @@ public sealed class TaskQueueEngine
         }
     }
 
+    /// <summary>
+    /// 入队并按防抖窗口合并。
+    /// <para>
+    /// 合并身份只看 <c>SourceId + ContextKey</c>，<b>刻意不比较 Kind</b>：
+    /// 同一次交互在几秒内可能从 <c>completed</c> 翻转为 <c>action-required</c>
+    /// （或反之，例如用户先批准、随后任务完成），这是"同一件事的最新状态"而不是两件事。
+    /// 若把 Kind 纳入比较，两种状态会各留一张卡片，用户点掉一张还会看到另一张过时提醒。
+    /// </para>
+    /// </summary>
     private void ApplyEnqueue(AgentTaskEvent evt)
     {
         if (evt.State == AgentTaskState.Completed)
         {
-            var matchIndex = FindLatestCompletedIndex(evt.SourceId, evt.ContextKey);
+            var matchIndex = FindLatestMergeableIndex(evt.SourceId, evt.ContextKey);
             if (matchIndex >= 0)
             {
                 var delta = evt.Timestamp - _items[matchIndex].Timestamp;
                 if (delta >= TimeSpan.Zero && delta < _debounceWindow)
                 {
+                    // 原位替换：任务态、Kind、标题摘要全部跟随最新一条。
                     _items[matchIndex] = evt;
                     return;
                 }
@@ -177,7 +192,10 @@ public sealed class TaskQueueEngine
         _items.Add(evt);
     }
 
-    private int FindLatestCompletedIndex(string sourceId, string contextKey)
+    /// <summary>
+    /// 找到同 <c>SourceId + ContextKey</c> 的最近一条已完成事件（不区分 Kind）。
+    /// </summary>
+    private int FindLatestMergeableIndex(string sourceId, string contextKey)
     {
         var index = -1;
         var best = DateTimeOffset.MinValue;
@@ -223,7 +241,9 @@ public sealed class TaskQueueEngine
         var payload = evt.RoutePayload is null
             ? new Dictionary<string, string>()
             : new Dictionary<string, string>(evt.RoutePayload);
-        return evt with { RoutePayload = payload };
+        // Kind 归一化放在唯一的复制入口：任何来源（CLI / HTTP / 旧快照）的
+        // 非法或缺失取值都会在这里收敛为两个合法值之一。
+        return evt with { RoutePayload = payload, Kind = AgentTaskKind.Normalize(evt.Kind) };
     }
 
     private static RulesConfig RequireRules(RulesConfig rules)

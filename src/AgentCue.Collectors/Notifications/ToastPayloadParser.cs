@@ -1,17 +1,26 @@
 using System.Globalization;
 using System.Xml.Linq;
+using AgentCue.Core.Models;
 
 namespace AgentCue.Collectors.Notifications;
 
 /// <summary>
 /// 归一化后的通知任务，供采集器直接转换为 <c>AgentTaskEvent</c>。
+/// <para>
+/// <see cref="Kind"/> 是按文本语义推断出的事件类别：命中"等待确认 / 审批 / 请处理"
+/// 一类关键字时为 <c>action-required</c>，其余为 <c>completed</c>。
+/// </para>
 /// </summary>
 public sealed record ParsedToast(
     string SourceId,
     string Title,
     string Subtitle,
     string RouteType,
-    Dictionary<string, string> RoutePayload);
+    Dictionary<string, string> RoutePayload,
+    string Kind = AgentTaskKind.Completed,
+    string? LaunchUri = null,
+    string? TabTitle = null,
+    string? TabDomain = null);
 
 public enum ToastMatchKind
 {
@@ -34,6 +43,71 @@ public sealed class ToastPayloadParser
 
     /// <summary>Windows 为托盘图标自动生成的 AUMID 前缀，形如 <c>NotifyIconGeneratedAumid_123456</c>。</summary>
     public const string NotifyIconAumidPrefix = "NotifyIconGeneratedAumid_";
+
+    /// <summary>
+    /// 允许直达的协议白名单。<b>只有这里列出的前缀才会被写入 <c>launchUri</c></b>，
+    /// 其余（<c>file://</c> / <c>http://</c> / <c>javascript:</c> 等）一律丢弃，
+    /// 避免通知载荷把任意命令或本地文件带进 <c>UseShellExecute</c>。
+    /// </summary>
+    private static readonly string[] AllowedLaunchSchemePrefixes = ["workbuddy://"];
+
+    /// <summary>launch 值的最大可接受长度，防御异常超长载荷。</summary>
+    public const int MaxLaunchUriLength = 2048;
+
+    /// <summary>RoutePayload 中承载协议直达链接的键名（与路由层约定一致）。</summary>
+    public const string LaunchUriKey = "launchUri";
+
+    /// <summary>RoutePayload 中承载目标标签页标题的键名。</summary>
+    public const string TabTitleKey = "tabTitle";
+
+    /// <summary>RoutePayload 中承载目标标签页域名（不含 scheme）的键名。</summary>
+    public const string TabDomainKey = "tabDomain";
+
+    /// <summary>
+    /// 等待用户交互 / 审批的语义关键字（不区分大小写）。
+    /// <para>
+    /// 桌面通知的文本由各客户端自行撰写，没有统一协议，只能按措辞识别。
+    /// 命中的典型例子：WorkBuddy 的"任务等待确认，请处理"、Cursor 的
+    /// "Approval needed"、Claude 的 "permission required"。
+    /// </para>
+    /// <para>
+    /// 刻意不含孤立的 "allow" / "ok" 单词：它们会把 "All tests passed, ok to merge"、
+    /// "Updated allowlist" 之类纯完成消息误判成催办。需要表达"允许执行"时，
+    /// 只收窄到高置信度的<b>多词短语</b>（如 "allow command" / "grant access"）。
+    /// </para>
+    /// </summary>
+    private static readonly string[] ActionRequiredMarkers =
+    [
+        "等待确认",
+        "等待批准",
+        "等待审批",
+        "请处理",
+        "请确认",
+        "请批准",
+        "请选择",
+        "需要确认",
+        "需要批准",
+        "需要你",
+        "待确认",
+        "待审批",
+        "waiting for",
+        "awaiting",
+        "approval",
+        "approve",
+        "permission",
+        "confirm",
+        "action required",
+        "needs your",
+        "needs input",
+        "requires input",
+        // ---- 高置信度多词审批短语（不引入孤立 allow/ok） ----
+        "allow command",
+        "allow execution",
+        "grant access",
+        "needs your input",
+        "run command?",
+        "approve command"
+    ];
 
     private static readonly string[] BrowserMarkers = ["chrome", "msedge", "edge", "firefox", "brave", "vivaldi", "opera"];
 
@@ -133,6 +207,16 @@ public sealed class ToastPayloadParser
         var hint = isBrowser
             ? browser!
             : ResolveHint(application, keyword);
+
+        // 协议直达只对受信任协议放行；白名单外的 launch 一律视为"没有链接"。
+        var rawLaunch = ExtractLaunch(payloadXml);
+        var launchUri = FilterLaunchUri(rawLaunch);
+
+        // 标签页线索：优先取 attribution 里的站点域名，其次从 Chrome 的 pipe 分隔 launch 里挖主机名。
+        var attribution = ExtractAttributionDomain(payloadXml);
+        var tabDomain = attribution ?? (isBrowser ? ExtractDomainFromLaunch(rawLaunch) : null);
+        var tabTitle = isBrowser ? title : null;
+
         var payload = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["appHint"] = hint,
@@ -143,13 +227,307 @@ public sealed class ToastPayloadParser
             payload["appId"] = application;
         }
 
+        if (launchUri is not null)
+        {
+            payload[LaunchUriKey] = launchUri;
+        }
+
+        if (!string.IsNullOrWhiteSpace(tabTitle))
+        {
+            payload[TabTitleKey] = tabTitle!;
+        }
+
+        if (!string.IsNullOrWhiteSpace(tabDomain))
+        {
+            payload[TabDomainKey] = tabDomain!;
+        }
+
         var subtitle = isBrowser
             ? (keyword.Length > 0 ? keyword : hint)
             : application;
         return new ToastParseResult(
             ToastMatchKind.Accepted,
-            new ParsedToast(sourceId, title, subtitle, AppWindowRoute, payload),
+            new ParsedToast(
+                sourceId,
+                title,
+                subtitle,
+                AppWindowRoute,
+                payload,
+                ClassifyKind(title, body),
+                launchUri,
+                tabTitle,
+                tabDomain),
             keyword);
+    }
+
+    /// <summary>
+    /// 读取 <c>&lt;toast launch="..."&gt;</c>。Windows 可能把 launch 放在根节点或
+    /// 第一个 toast 元素上，两处都尝试。解析失败返回 <c>null</c>，绝不抛异常。
+    /// </summary>
+    public static string? ExtractLaunch(string? payloadXml)
+    {
+        if (string.IsNullOrWhiteSpace(payloadXml))
+        {
+            return null;
+        }
+
+        try
+        {
+            var document = XDocument.Parse(payloadXml, LoadOptions.None);
+            var toast = document.Descendants()
+                .FirstOrDefault(element => element.Name.LocalName.Equals("toast", StringComparison.OrdinalIgnoreCase));
+            var value = toast?.Attribute("launch")?.Value;
+            return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 白名单校验：只放行 <see cref="AllowedLaunchSchemePrefixes"/> 中的协议。
+    /// <para>
+    /// 额外拒绝控制字符（含 NUL / 换行，防止命令注入式载荷）、超长值、
+    /// 畸形多斜杠（<c>workbuddy:////evil</c>）以及空主机名；不做任何"看起来像 URI"
+    /// 的宽松猜测——宁可回退窗口置顶，也不启动未知协议。
+    /// </para>
+    /// </summary>
+    public static string? FilterLaunchUri(string? launch)
+    {
+        if (string.IsNullOrWhiteSpace(launch))
+        {
+            return null;
+        }
+
+        var value = launch.Trim();
+        if (value.Length == 0 || value.Length > MaxLaunchUriLength)
+        {
+            return null;
+        }
+
+        foreach (var ch in value)
+        {
+            if (char.IsControl(ch))
+            {
+                return null;
+            }
+        }
+
+        // 畸形多斜杠（scheme 后接 3 个及以上 '/'）会被 Uri 宽松解析成合法 host，
+        // 属于典型的绕过构造手法，直接拒绝。
+        if (HasMalformedSlashes(value))
+        {
+            return null;
+        }
+
+        var matchedScheme = false;
+        foreach (var prefix in AllowedLaunchSchemePrefixes)
+        {
+            if (value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                matchedScheme = true;
+                break;
+            }
+        }
+
+        if (!matchedScheme)
+        {
+            return null;
+        }
+
+        // 结构必须合法，且必须有非空 host（workbuddy:///x 这类无 host 形态一律拒绝）。
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var parsed) || string.IsNullOrEmpty(parsed.Host))
+        {
+            return null;
+        }
+
+        return value;
+    }
+
+    /// <summary>检测 <c>scheme:////</c> 这类畸形多斜杠（scheme 之后出现 3 个及以上连续 '/'）。</summary>
+    public static bool HasMalformedSlashes(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var schemeEnd = value.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd < 0)
+        {
+            return false;
+        }
+
+        // 从 "://" 之后的第一个 '/' 开始数（schemeEnd 指向 ':'，故 +1）。
+        var slashes = 0;
+        for (var i = schemeEnd + 1; i < value.Length && value[i] == '/'; i++)
+        {
+            slashes++;
+        }
+
+        return slashes > 2;
+    }
+
+    /// <summary>
+    /// 从 <c>&lt;text placement="attribution"&gt;gemini.google.com&lt;/text&gt;</c> 取站点域名。
+    /// 也兼容带 scheme 的写法。取值失败返回 <c>null</c>。
+    /// </summary>
+    public static string? ExtractAttributionDomain(string? payloadXml)
+    {
+        if (string.IsNullOrWhiteSpace(payloadXml))
+        {
+            return null;
+        }
+
+        try
+        {
+            var document = XDocument.Parse(payloadXml, LoadOptions.None);
+            foreach (var element in document.Descendants())
+            {
+                if (!element.Name.LocalName.Equals("text", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var placement = element.Attribute("placement")?.Value;
+                if (!string.Equals(placement?.Trim(), "attribution", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var domain = NormalizeDomain(element.Value);
+                if (domain is not null)
+                {
+                    return domain;
+                }
+            }
+
+            return null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Chrome 的 launch 形如 <c>0|1|Default|Chrome|0|https://gemini.google.com/|...</c>，
+    /// 逐段找第一个 http(s) 地址并取主机名。找不到返回 <c>null</c>。
+    /// </summary>
+    public static string? ExtractDomainFromLaunch(string? launch)
+    {
+        if (string.IsNullOrWhiteSpace(launch))
+        {
+            return null;
+        }
+
+        foreach (var token in launch.Split('|', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var value = token.Trim();
+            if (value.Length == 0)
+            {
+                continue;
+            }
+
+            if (value.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || value.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                var domain = NormalizeDomain(value);
+                if (domain is not null)
+                {
+                    return domain;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>把域名/URL 归一化成小写主机名（去掉 scheme、端口、路径与 <c>www.</c>）。</summary>
+    public static string? NormalizeDomain(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var text = value.Trim();
+        if (text.Length == 0)
+        {
+            return null;
+        }
+
+        if (text.Contains("://", StringComparison.Ordinal))
+        {
+            if (!Uri.TryCreate(text, UriKind.Absolute, out var uri))
+            {
+                return null;
+            }
+
+            text = uri.Host;
+        }
+        else
+        {
+            // 裸域名：切掉路径、端口。
+            var slash = text.IndexOf('/');
+            if (slash >= 0)
+            {
+                text = text[..slash];
+            }
+
+            var colon = text.IndexOf(':');
+            if (colon >= 0)
+            {
+                text = text[..colon];
+            }
+        }
+
+        text = text.Trim().TrimEnd('.').ToLowerInvariant();
+        if (text.Length == 0 || text.Contains(' '))
+        {
+            return null;
+        }
+
+        // 只接受形如 a.b 的主机名，避免把任意单词当域名。
+        if (!text.Contains('.', StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return text;
+    }
+
+    /// <summary>
+    /// 按标题 + 正文的措辞推断语义类别。
+    /// 只覆盖"等待用户操作"这一类：命中任一关键字即 <c>action-required</c>，否则 <c>completed</c>。
+    /// </summary>
+    /// <param name="title">Toast 标题（首段文本）。</param>
+    /// <param name="body">Toast 正文（其余文本拼接）。</param>
+    public static string ClassifyKind(string? title, string? body)
+    {
+        return HasActionRequiredSemantics(title) || HasActionRequiredSemantics(body)
+            ? AgentTaskKind.ActionRequired
+            : AgentTaskKind.Completed;
+    }
+
+    /// <summary>某段文本是否带有"等你操作"的语义。</summary>
+    public static bool HasActionRequiredSemantics(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        foreach (var marker in ActionRequiredMarkers)
+        {
+            if (text.Contains(marker, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

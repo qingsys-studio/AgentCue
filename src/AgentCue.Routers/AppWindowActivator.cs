@@ -1,14 +1,41 @@
+using System.Diagnostics;
 using AgentCue.Core.Abstractions;
+using AgentCue.Core.Diagnostics;
 
 namespace AgentCue.Routers;
 
 /// <summary>
 /// 通用客户端窗口激活器：按 <c>appHint</c> 进程名与 <c>titleHint</c> 标题打分，
 /// 还原并置顶目标窗口。永不激活资源管理器与 AgentCue 自身。
+/// <para>
+/// 在此之上叠加两层"免插件精确跳转"：
+/// <list type="number">
+///   <item>载荷带有通过白名单校验的 <c>launchUri</c>（目前仅 <c>workbuddy://</c>）时，
+///         优先走协议直达；失败再回退窗口置顶。</item>
+///   <item>目标是 Chrome / Edge 且窗口已置顶成功时，追加一次受硬超时保护的
+///         标签页切换尝试；该步骤失败绝不影响"窗口已置顶"这个结果。</item>
+/// </list>
+/// </para>
 /// </summary>
 public sealed class AppWindowActivator : ITargetActivator
 {
     public const string RouteTypeName = "app-window";
+
+    /// <summary>
+    /// 允许通过 <c>UseShellExecute</c> 直接唤起的协议白名单。
+    /// <para>
+    /// 这里是唯一的安全闸门：通知载荷来自外部应用，若不做白名单校验，
+    /// 一条构造过的 Toast 就能让 AgentCue 执行任意协议（含 <c>file://</c>）或本地文件。
+    /// 新增协议必须走代码评审，不能在配置里放开。
+    /// </para>
+    /// </summary>
+    private static readonly string[] AllowedLaunchSchemePrefixes = ["workbuddy://"];
+
+    /// <summary>launchUri 的最大可接受长度，与解析层保持一致。</summary>
+    public const int MaxLaunchUriLength = 2048;
+
+    /// <summary>标签页切换的硬超时预算：超过就不再等待，直接保持浏览器置顶。</summary>
+    public static readonly TimeSpan DefaultTabSwitchTimeout = TimeSpan.FromMilliseconds(300);
 
     /// <summary>宽松子串匹配的最小长度，避免 `app`、`exe` 等通用片段造成误命中。</summary>
     private const int MinSubstringMatchLength = 3;
@@ -50,35 +77,276 @@ public sealed class AppWindowActivator : ITargetActivator
 
     public AppWindowActivator(
         Func<IReadOnlyList<DesktopWindow>>? enumerateWindows = null,
-        Func<IntPtr, bool>? activate = null)
+        Func<IntPtr, bool>? activate = null,
+        Func<string, bool>? launchUri = null,
+        IBrowserTabSwitcher? tabSwitcher = null,
+        Action<string>? log = null,
+        TimeSpan? tabSwitchTimeout = null)
     {
         EnumerateWindows = enumerateWindows ?? EnumerateRealWindows;
         ActivateWindow = activate ?? Win32Native.TryRestoreAndForeground;
+        LaunchUri = launchUri ?? LaunchUriWithShell;
+        TabSwitcher = tabSwitcher;
+        Log = log ?? (message => DiagnosticLog.Write("route", message));
+        TabSwitchTimeout = tabSwitchTimeout is { } custom && custom > TimeSpan.Zero
+            ? custom
+            : DefaultTabSwitchTimeout;
     }
 
     internal Func<IReadOnlyList<DesktopWindow>> EnumerateWindows { get; }
 
     internal Func<IntPtr, bool> ActivateWindow { get; }
 
+    /// <summary>协议启动委托。默认走 <c>UseShellExecute</c>；测试注入假实现以隔离真实进程。</summary>
+    internal Func<string, bool> LaunchUri { get; }
+
+    /// <summary>标签页切换器；为 <c>null</c> 时完全跳过（默认行为，保持既有语义）。</summary>
+    internal IBrowserTabSwitcher? TabSwitcher { get; }
+
+    internal Action<string> Log { get; }
+
+    internal TimeSpan TabSwitchTimeout { get; }
+
     public bool CanHandle(string routeType)
     {
         return string.Equals(routeType, RouteTypeName, StringComparison.OrdinalIgnoreCase);
     }
 
-    public Task<bool> ActivateAsync(IReadOnlyDictionary<string, string> payload, CancellationToken ct)
+    public async Task<bool> ActivateAsync(IReadOnlyDictionary<string, string> payload, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(payload);
         ct.ThrowIfCancellationRequested();
-        var hwnd = SelectWindow(EnumerateWindows(), payload);
-        if (hwnd == IntPtr.Zero)
+
+        // 1) 协议直达优先：只有白名单内的协议才允许进入这次调用。
+        if (TryReadLaunchUri(payload, out var launchUri, out var rejection))
         {
-            return Task.FromResult(false);
+            if (TryLaunchProtocol(launchUri))
+            {
+                Log("protocol-launch ok uri=" + launchUri);
+                return true;
+            }
+
+            // 唤起失败（协议未注册、被策略拦截等）：无声回退到窗口置顶。
+            Log("protocol-launch failed, fallback to window uri=" + launchUri);
+        }
+        else if (rejection is not null)
+        {
+            Log("protocol-launch rejected uri=" + rejection);
         }
 
-        return Task.FromResult(ActivateWindow(hwnd));
+        // 2) 原有窗口还原 + 置顶。
+        var windows = EnumerateWindows();
+        var target = SelectBestWindow(windows, payload);
+        if (target.Hwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        if (!ActivateWindow(target.Hwnd))
+        {
+            return false;
+        }
+
+        // 3) 浏览器标签页渐进切换：窗口已置顶，这里失败也不能让整体变成失败。
+        await TrySwitchBrowserTabAsync(target, payload, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// 从载荷里取协议链接并做白名单校验。
+    /// 返回 <c>true</c> 表示可以尝试直达；<paramref name="rejection"/> 非空表示存在
+    /// 但不合法的值（仅用于诊断日志，同样会回退到窗口置顶）。
+    /// </summary>
+    private static bool TryReadLaunchUri(
+        IReadOnlyDictionary<string, string> payload,
+        out string launchUri,
+        out string? rejection)
+    {
+        launchUri = string.Empty;
+        rejection = null;
+        if (!payload.TryGetValue("launchUri", out var raw) || string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        if (IsAllowedLaunchUri(raw))
+        {
+            launchUri = raw.Trim();
+            return true;
+        }
+
+        rejection = raw.Trim();
+        return false;
+    }
+
+    /// <summary>
+    /// 协议白名单校验（纯逻辑）。
+    /// <para>
+    /// 只放行 <see cref="AllowedLaunchSchemePrefixes"/> 里的协议；显式拒绝
+    /// <c>file://</c> / <c>http://</c> / <c>javascript:</c> / <c>cmd</c> 等一切其它写法，
+    /// 含控制字符、超长、畸形多斜杠（<c>workbuddy:////evil</c>）或空主机名的值同样拒绝。
+    /// 绝不退化成"看起来像 URI 就执行"。
+    /// </para>
+    /// </summary>
+    public static bool IsAllowedLaunchUri(string? uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri))
+        {
+            return false;
+        }
+
+        var value = uri.Trim();
+        if (value.Length == 0 || value.Length > MaxLaunchUriLength)
+        {
+            return false;
+        }
+
+        foreach (var ch in value)
+        {
+            if (char.IsControl(ch))
+            {
+                return false;
+            }
+        }
+
+        // scheme 后连续 3 个及以上 '/' 是典型的绕过构造，直接拒绝。
+        if (HasMalformedSlashes(value))
+        {
+            return false;
+        }
+
+        // 必须先是一个结构合法的绝对 URI，且 host 非空，再比对协议白名单。
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var parsed) || string.IsNullOrEmpty(parsed.Host))
+        {
+            return false;
+        }
+
+        foreach (var prefix in AllowedLaunchSchemePrefixes)
+        {
+            if (!value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            // 协议名必须与白名单完全一致，防止 `workbuddy://` 被 `workbuddyx://` 之类绕过。
+            var scheme = prefix[..prefix.IndexOf(':')];
+            return string.Equals(parsed.Scheme, scheme, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
+    /// <summary>检测 <c>scheme:////</c> 这类畸形多斜杠（scheme 之后出现 3 个及以上连续 '/'）。</summary>
+    public static bool HasMalformedSlashes(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var schemeEnd = value.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd < 0)
+        {
+            return false;
+        }
+
+        // 从 "://" 之后的第一个 '/' 开始数（schemeEnd 指向 ':'，故 +1）。
+        // 正常写法是 2 个斜杠；超过 2 个即畸形。
+        var slashes = 0;
+        for (var i = schemeEnd + 1; i < value.Length && value[i] == '/'; i++)
+        {
+            slashes++;
+        }
+
+        return slashes > 2;
+    }
+
+    private bool TryLaunchProtocol(string uri)
+    {
+        try
+        {
+            return LaunchUri(uri);
+        }
+        catch (Exception ex)
+        {
+            // 协议未注册 / 被组策略拦截 / 目标程序拒绝启动：一律回退窗口置顶。
+            Log("protocol-launch exception " + ex.GetType().Name + ": " + ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>默认协议启动实现：仅用于已通过白名单校验的 URI。</summary>
+    private static bool LaunchUriWithShell(string uri)
+    {
+        using var process = Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+        return true;
+    }
+
+    /// <summary>
+    /// 在窗口已置顶之后追加标签页切换。只在目标进程是 chrome / msedge 且线索齐全时执行；
+    /// 任何异常、超时、未命中都安静地保持"浏览器已置顶"这一结果。
+    /// </summary>
+    private async Task TrySwitchBrowserTabAsync(
+        DesktopWindow target,
+        IReadOnlyDictionary<string, string> payload,
+        CancellationToken ct)
+    {
+        var switcher = TabSwitcher;
+        if (switcher is null)
+        {
+            return;
+        }
+
+        var hint = BrowserTabHint.FromPayload(payload);
+        // 只有 appHint（甚至连它都没有）时没有可匹配的标签页线索，直接跳过，省下 UIA 开销。
+        if (hint.IsEmpty
+            || (string.IsNullOrWhiteSpace(hint.TabTitle)
+                && string.IsNullOrWhiteSpace(BrowserTabMatcher.DomainKeyword(hint.TabDomain))))
+        {
+            return;
+        }
+
+        var process = StripExtension(target.ProcessName);
+        var isChromium = process.Equals("chrome", StringComparison.OrdinalIgnoreCase)
+            || process.Equals("msedge", StringComparison.OrdinalIgnoreCase);
+        if (!isChromium || !hint.IsChromiumBrowser())
+        {
+            return;
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TabSwitchTimeout);
+        try
+        {
+            // 实现方若同步抛异常也必须被接住；外层再等一次，确保即便它忽略超时令牌也不会拖住调用方。
+            var switchTask = switcher.TrySwitchTabAsync(target.Hwnd, hint, TabSwitchTimeout, timeoutCts.Token);
+            var switched = await switchTask
+                .WaitAsync(TabSwitchTimeout + TimeSpan.FromMilliseconds(100), ct)
+                .ConfigureAwait(false);
+            Log(switched ? "tab-switch ok" : "tab-switch miss");
+        }
+        catch (OperationCanceledException)
+        {
+            Log("tab-switch timeout");
+        }
+        catch (Exception ex)
+        {
+            Log("tab-switch exception " + ex.GetType().Name + ": " + ex.Message);
+        }
     }
 
     public static IntPtr SelectWindow(IReadOnlyList<DesktopWindow> windows, IReadOnlyDictionary<string, string> payload)
+    {
+        return SelectBestWindow(windows, payload).Hwnd;
+    }
+
+    /// <summary>
+    /// 与 <see cref="SelectWindow"/> 相同的打分，但返回整条窗口记录——
+    /// 标签页切换需要知道目标进程名（chrome / msedge），只有句柄不够用。
+    /// </summary>
+    internal static DesktopWindow SelectBestWindow(
+        IReadOnlyList<DesktopWindow> windows,
+        IReadOnlyDictionary<string, string> payload)
     {
         ArgumentNullException.ThrowIfNull(windows);
         ArgumentNullException.ThrowIfNull(payload);
@@ -87,10 +355,10 @@ public sealed class AppWindowActivator : ITargetActivator
         var appName = Read(payload, "appName") ?? Read(payload, "appId");
         var processTarget = appHint is null ? NormalizeProcessName(appName) : MapToProcessName(appHint);
 
-        IntPtr best = IntPtr.Zero;
+        DesktopWindow best = default;
         var bestScore = 0;
         var matchedCount = 0;
-        IntPtr soleCandidate = IntPtr.Zero;
+        DesktopWindow soleCandidate = default;
         foreach (var window in windows)
         {
             if (window.Hwnd == IntPtr.Zero || IsExcluded(window.ProcessName))
@@ -140,13 +408,13 @@ public sealed class AppWindowActivator : ITargetActivator
             matchedCount++;
             if (matchedCount == 1)
             {
-                soleCandidate = window.Hwnd;
+                soleCandidate = window;
             }
 
             if (score > bestScore)
             {
                 bestScore = score;
-                best = window.Hwnd;
+                best = window;
             }
         }
 
@@ -160,7 +428,7 @@ public sealed class AppWindowActivator : ITargetActivator
             return soleCandidate;
         }
 
-        return IntPtr.Zero;
+        return default;
     }
 
     private static IReadOnlyList<DesktopWindow> EnumerateRealWindows()

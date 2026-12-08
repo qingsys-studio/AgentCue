@@ -189,7 +189,8 @@ public sealed class OpenCodeHookAdapter
         builder.Append('\n');
         builder.Append("        const workspace = resolveWorkspace(ctx, props);\n");
         builder.Append("        if (name === \"permission.asked\") {\n");
-        builder.Append("          notifyAgentCue(workspace, [\"--title\", PERMISSION_TITLE]);\n");
+        builder.Append("          // 等待用户批准：不是完成，而是催办，必须带上 action-required 语义。\n");
+        builder.Append("          notifyAgentCue(workspace, [\"--title\", PERMISSION_TITLE, \"--kind\", \"action-required\"]);\n");
         builder.Append("          return;\n");
         builder.Append("        }\n");
         builder.Append('\n');

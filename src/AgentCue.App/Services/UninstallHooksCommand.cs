@@ -31,7 +31,19 @@ public static class UninstallHooksCommand
     /// <summary>
     /// 执行清理。始终返回 0：卸载流程不应因清理失败而中断。
     /// </summary>
-    public static int Run(string? executableDirectory = null)
+    /// <param name="executableDirectory">安装目录（用于识别"哪些钩子是我写的"）。</param>
+    /// <param name="userProfile">
+    /// 用户主目录。生产环境留 <c>null</c> 即取真实 <see cref="Environment.SpecialFolder.UserProfile"/>；
+    /// <b>测试必须显式传入沙箱目录</b>，否则清理会作用于真实 <c>~/.claude</c> 等配置。
+    /// </param>
+    /// <param name="diagnosticsEnabled">
+    /// 是否写诊断日志。测试必须传 <c>false</c>，避免向真实
+    /// <c>%LOCALAPPDATA%\AgentCue\data\diagnostics.log</c> 落盘。
+    /// </param>
+    public static int Run(
+        string? executableDirectory = null,
+        string? userProfile = null,
+        bool diagnosticsEnabled = true)
     {
         try
         {
@@ -46,11 +58,22 @@ public static class UninstallHooksCommand
                 exe = Environment.ProcessPath ?? exe;
             }
 
+            // 日志委托按开关分流：关闭时给空委托，连 DiagnosticLog 的路径解析都不触发。
+            Action<string> log = diagnosticsEnabled
+                ? message => DiagnosticLog.Write("hook-cleanup", message)
+                : _ => { };
+
             var integrator = new AgentHookIntegrator(
                 exe,
-                log: message => DiagnosticLog.Write("hook-cleanup", message),
-                diagnosticsEnabled: true);
+                userProfile,
+                log: log,
+                diagnosticsEnabled: diagnosticsEnabled);
             var results = integrator.RemoveAll();
+            if (!diagnosticsEnabled)
+            {
+                return 0;
+            }
+
             foreach (var result in results)
             {
                 DiagnosticLog.Write("hook-cleanup", result);
@@ -59,7 +82,10 @@ public static class UninstallHooksCommand
         catch (Exception ex)
         {
             Debug.WriteLine("[AgentCue] uninstall hook cleanup failed: " + ex);
-            DiagnosticLog.Write("hook-cleanup", "failed: " + ex.GetType().Name + ": " + ex.Message);
+            DiagnosticLog.Write(
+                "hook-cleanup",
+                "failed: " + ex.GetType().Name + ": " + ex.Message,
+                diagnosticsEnabled);
         }
 
         return 0;

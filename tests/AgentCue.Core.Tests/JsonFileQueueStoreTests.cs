@@ -97,6 +97,7 @@ public class JsonFileQueueStoreTests
         Assert.Equal(expected.State, actual.State);
         Assert.Equal(expected.Timestamp, actual.Timestamp);
         Assert.Equal(expected.RouteType, actual.RouteType);
+        Assert.Equal(expected.Kind, actual.Kind);
         Assert.Equal(
             expected.RoutePayload.OrderBy(pair => pair.Key),
             actual.RoutePayload.OrderBy(pair => pair.Key));

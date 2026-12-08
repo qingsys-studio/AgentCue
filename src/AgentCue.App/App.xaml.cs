@@ -116,7 +116,8 @@ public partial class App : Application
             [
                 new HwndWindowActivator(),
                 new WorkspaceWindowActivator(),
-                new AppWindowActivator(),
+                new AppWindowActivator(
+                    tabSwitcher: new BrowserTabUiaSwitcher(diagnosticsEnabled: rules.EnableDiagnosticsLog)),
                 new TerminalWindowActivator()
             ]);
             var viewModel = new IslandViewModel(engine, Dispatcher, router, localization: localization);

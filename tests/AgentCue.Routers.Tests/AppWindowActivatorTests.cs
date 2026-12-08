@@ -20,7 +20,8 @@ public class AppWindowActivatorTests
             {
                 focused = hwnd;
                 return true;
-            });
+            },
+            log: _ => { });
 
         var ok = await activator.ActivateAsync(
             new Dictionary<string, string>

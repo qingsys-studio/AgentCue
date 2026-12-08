@@ -205,17 +205,18 @@ public sealed class HttpHookCollector : IAgentCollector
             System.Diagnostics.Debug.WriteLine($"[AgentCue] http-hook subscriber failed: {ex}");
         }
 
-        LogApi(202, taskEvent.SourceId, taskEvent.Title);
+        LogApi(202, taskEvent.SourceId, taskEvent.Title, taskEvent.NormalizedKind);
         return Json(202, "Accepted", """{"status":"accepted"}""");
     }
 
-    private void LogApi(int status, string? sourceId, string? title)
+    private void LogApi(int status, string? sourceId, string? title, string? kind = null)
     {
         DiagnosticLog.Write(
             "http",
             "status=" + status.ToString(CultureInfo.InvariantCulture)
             + " SourceId=" + (string.IsNullOrWhiteSpace(sourceId) ? "-" : sourceId)
-            + " Title=" + (string.IsNullOrWhiteSpace(title) ? "-" : title),
+            + " Title=" + (string.IsNullOrWhiteSpace(title) ? "-" : title)
+            + (kind is null ? string.Empty : " kind=" + kind),
             _diagnostics);
     }
 
@@ -269,7 +270,8 @@ public sealed class HttpHookCollector : IAgentCollector
             state,
             timestamp,
             routeType,
-            new Dictionary<string, string>(payload));
+            new Dictionary<string, string>(payload),
+            AgentTaskKind.Normalize(incoming.Kind));
         error = string.Empty;
         return true;
     }
@@ -442,6 +444,9 @@ public sealed class HttpHookCollector : IAgentCollector
         public string? RouteType { get; set; }
 
         public Dictionary<string, string>? RoutePayload { get; set; }
+
+        /// <summary>语义类别（<c>completed</c> / <c>action-required</c>）。缺省或非法值回落为 completed。</summary>
+        public string? Kind { get; set; }
     }
 
     private sealed record HttpRequest(string Method, string Path, Dictionary<string, string> Headers, byte[] Body, bool Oversized = false);

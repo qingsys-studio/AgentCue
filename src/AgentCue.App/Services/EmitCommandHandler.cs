@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AgentCue.Core.Config;
+using AgentCue.Core.Models;
 using AgentCue.Core.Storage;
 
 namespace AgentCue.App.Services;
@@ -116,9 +117,11 @@ public static class EmitCommandHandler
             ExtractWorkspace(stdin),
             terminal?.WorkspacePath);
         var title = FirstNonEmpty(options.GetValueOrDefault("title"), ExtractTitle(stdin, workspace));
+        var kind = ResolveKind(options);
         if (string.IsNullOrWhiteSpace(title))
         {
-            title = "任务已完成";
+            // 待确认事件不能报"任务已完成"，否则卡片上会出现自相矛盾的文案。
+            title = AgentTaskKind.IsActionRequired(kind) ? "等待确认" : "任务已完成";
         }
 
         var session = ExtractSession(stdin);
@@ -137,6 +140,7 @@ public static class EmitCommandHandler
             ["Title"] = title,
             ["Subtitle"] = subtitle,
             ["State"] = "Completed",
+            ["Kind"] = kind,
             ["RouteType"] = route,
             ["Timestamp"] = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
             ["RoutePayload"] = new JsonObject
@@ -158,6 +162,17 @@ public static class EmitCommandHandler
         }
 
         return payload;
+    }
+
+    /// <summary>
+    /// 解析 <c>--kind</c>：只接受 <c>completed</c> / <c>action-required</c>，
+    /// 缺省、空白或任何非法值一律回落为 <c>completed</c>。
+    /// 外部编辑器写错参数时不能让整条提醒失效，因此这里不抛异常也不报错。
+    /// </summary>
+    public static string ResolveKind(IReadOnlyDictionary<string, string> options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return AgentTaskKind.Normalize(options.GetValueOrDefault("kind"));
     }
 
     /// <summary>把终端上下文写入路由参数。缺失字段一律不写，避免污染路由层判定。</summary>

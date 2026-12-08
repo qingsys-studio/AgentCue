@@ -23,10 +23,11 @@
     <Window.Resources>
         <conv:ChannelBrushConverter x:Key="ChannelBrush"/>
         <conv:TimestampConverter x:Key="Timestamp"/>
-        <conv:StringVisibilityConverter x:Key="StringVisibility"/>
         <conv:StateVisibilityConverter x:Key="StateVisibility"/>
         <conv:TaskStateLabelConverter x:Key="TaskStateLabel"/>
         <conv:CardSubtitleConverter x:Key="CardSubtitle"/>
+        <conv:CardAccentBrushConverter x:Key="CardAccent"/>
+        <conv:BoolVisibilityConverter x:Key="BoolVisibility"/>
 
         <Style TargetType="ScrollBar">
             <Setter Property="Width" Value="6"/>
@@ -183,7 +184,18 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Border Width="18" Height="18" CornerRadius="9" Margin="10,0,8,0" Background="#FF3DDCFF">
+                <Border Width="18" Height="18" CornerRadius="9" Margin="10,0,8,0">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Background" Value="#FF3DDCFF"/>
+                            <Style.Triggers>
+                                <!-- 队列内存在任一待确认项即转琥珀：收起状态下也能看出"有待我处理"。 -->
+                                <DataTrigger Binding="{Binding HasActionRequired}" Value="True">
+                                    <Setter Property="Background" Value="#FFFFB454"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
                     <TextBlock Text="{Binding BadgeText}" Foreground="#FF041018" FontSize="10" FontWeight="Bold"
                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Border>
@@ -227,16 +239,27 @@
                                                 <ColumnDefinition Width="4"/>
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
+                                            <!-- 强调色指示条：待确认=琥珀，其余沿用来源色，余光即可分辨"完成"与"等你选"。 -->
                                             <Border Grid.Column="0" Width="4" CornerRadius="2" Margin="0,2,8,2"
-                                                    Background="{Binding SourceId, Converter={StaticResource ChannelBrush}}"/>
+                                                    Background="{Binding Converter={StaticResource CardAccent}}"/>
                                             <StackPanel Grid.Column="1">
-                                                <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
-                                                           Foreground="#FFF7F9FC" TextTrimming="CharacterEllipsis"/>
-                                                <TextBlock Text="{Binding Subtitle, Converter={StaticResource CardSubtitle}}"
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
+                                                               Foreground="#FFF7F9FC" TextTrimming="CharacterEllipsis"/>
+                                                    <!-- 待确认角标：仅 action-required 卡片显示，一眼区分"完成"与"等你选"。 -->
+                                                    <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="4"
+                                                            VerticalAlignment="Center" Background="#33FFB454"
+                                                            BorderBrush="#99FFB454" BorderThickness="1"
+                                                            Visibility="{Binding IsActionRequired, Converter={StaticResource BoolVisibility}}">
+                                                        <TextBlock Text="{Binding DataContext.ActionRequiredBadge, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                   FontSize="9.5" FontWeight="SemiBold" Foreground="#FFFFD9A0"/>
+                                                    </Border>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding Converter={StaticResource CardSubtitle}}"
                                                            FontSize="11" Foreground="#FFB7C0CE"
                                                            Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                                                 <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
-                                                    <TextBlock Text="{Binding State, Converter={StaticResource TaskStateLabel}}"
+                                                    <TextBlock Text="{Binding Converter={StaticResource TaskStateLabel}}"
                                                                FontSize="10.5" Margin="0,0,8,0">
                                                         <TextBlock.Style>
                                                             <Style TargetType="TextBlock">
@@ -250,6 +273,10 @@
                                                                     </DataTrigger>
                                                                     <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Completed}">
                                                                         <Setter Property="Foreground" Value="#FF8FE7FF"/>
+                                                                    </DataTrigger>
+                                                                    <!-- 放最后：待确认优先于任何任务态配色。 -->
+                                                                    <DataTrigger Binding="{Binding IsActionRequired}" Value="True">
+                                                                        <Setter Property="Foreground" Value="#FFFFC072"/>
                                                                     </DataTrigger>
                                                                 </Style.Triggers>
                                                             </Style>

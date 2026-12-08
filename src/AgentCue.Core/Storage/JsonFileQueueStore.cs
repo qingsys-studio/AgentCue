@@ -115,7 +115,9 @@ public sealed class JsonFileQueueStore : IQueueStore
         var payload = evt.RoutePayload is null
             ? new Dictionary<string, string>()
             : new Dictionary<string, string>(evt.RoutePayload);
-        return evt with { RoutePayload = payload };
+        // 旧快照可能没有 Kind 字段（反序列化时由构造参数默认值兜底），
+        // 也可能被手工改成任意值；统一在此收敛为两个合法值之一。
+        return evt with { RoutePayload = payload, Kind = AgentTaskKind.Normalize(evt.Kind) };
     }
 
     private static void TryDelete(string path)

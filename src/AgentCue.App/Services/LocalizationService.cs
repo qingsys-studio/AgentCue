@@ -40,6 +40,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Island.ClearAll"] = "全部清空",
             ["Island.Dismiss"] = "忽略",
             ["Island.CardDefaultSubtitle"] = "任务已完成",
+            ["Island.CardActionRequiredSubtitle"] = "等待你的确认",
             ["Island.IdleHint"] = "暂无待办 · 正在监听",
             ["Island.PillHint"] = "点击展开待办列表",
             ["Island.TargetClosed"] = "目标窗口已关闭",
@@ -48,6 +49,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["State.Running"] = "运行",
             ["State.Completed"] = "完成",
             ["State.Failed"] = "失败",
+            ["State.ActionRequired"] = "等待确认",
 
             // ---- 托盘菜单 ----
             ["Tray.Tooltip"] = "AgentCue",
@@ -122,6 +124,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Island.ClearAll"] = "Clear all",
             ["Island.Dismiss"] = "Dismiss",
             ["Island.CardDefaultSubtitle"] = "Task completed",
+            ["Island.CardActionRequiredSubtitle"] = "Waiting for your input",
             ["Island.IdleHint"] = "No pending tasks · listening",
             ["Island.PillHint"] = "Click to expand the task list",
             ["Island.TargetClosed"] = "The target window has been closed",
@@ -130,6 +133,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["State.Running"] = "Running",
             ["State.Completed"] = "Done",
             ["State.Failed"] = "Failed",
+            ["State.ActionRequired"] = "Action Required",
 
             // ---- Tray ----
             ["Tray.Tooltip"] = "AgentCue",

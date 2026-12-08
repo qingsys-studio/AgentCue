@@ -124,21 +124,39 @@ internal sealed class CollectorHostService : IAsyncDisposable
     }
 
     /// <summary>
-    /// 根据钩子集成结果调整通知去重策略：仅当 Cursor 钩子确实启用时才忽略其系统 Toast。
+    /// 根据钩子集成结果调整通知去重策略：仅当 Cursor 钩子确实启用时，
+    /// 才抑制其<em>完成类</em>系统 Toast。
+    /// <para>
+    /// 这里刻意不用"整应用屏蔽"：Cursor 弹出的审批 / 选择提醒没有对应的钩子事件，
+    /// 一旦按应用整体忽略，用户就永远收不到"等你确认"的系统提醒。
+    /// 因此只压制 <c>completed</c>，<c>action-required</c> 全部放行。
+    /// </para>
     /// </summary>
+    /// <param name="notification">目标采集器。</param>
+    /// <param name="hookResults">钩子集成结果（形如 <c>cursor:ok</c>）。</param>
+    /// <param name="diagnosticsEnabled">
+    /// 是否写诊断日志。<b>默认 <c>false</c></b>：本方法的语义（去重策略装配）与日志无关，
+    /// 默认关闭可保证任何测试调用都不会向真实 <c>%LOCALAPPDATA%</c> 落盘。
+    /// 生产路径必须显式传入配置项。
+    /// </param>
     internal static void ApplyHookDeduplication(
         WindowsNotificationCollector notification,
-        IReadOnlyList<string> hookResults)
+        IReadOnlyList<string> hookResults,
+        bool diagnosticsEnabled = false)
     {
         ArgumentNullException.ThrowIfNull(notification);
         ArgumentNullException.ThrowIfNull(hookResults);
         if (!hookResults.Contains(CursorHookEnabledResult, StringComparer.Ordinal))
         {
-            DiagnosticLog.Write("notification", "cursor hook inactive, wpn fallback enabled");
+            DiagnosticLog.Write("notification", "cursor hook inactive, wpn fallback enabled", diagnosticsEnabled);
             return;
         }
 
-        notification.IgnoreAppIds([CursorPrimaryId]);
+        notification.SuppressCompletedOnly([CursorPrimaryId]);
+        DiagnosticLog.Write(
+            "notification",
+            "cursor hook active: suppress completed toasts only, action-required toasts are released",
+            diagnosticsEnabled);
     }
 
     public async Task StartAsync(CancellationToken ct)
@@ -151,7 +169,8 @@ internal sealed class CollectorHostService : IAsyncDisposable
             DiagnosticLog.Write("hook", result, _diagnostics);
         }
 
-        ApplyHookDeduplication(_notification, hookResults);
+        // 生产路径显式透传配置开关：关闭诊断时不得向真实数据目录写日志。
+        ApplyHookDeduplication(_notification, hookResults, _diagnostics);
 
         var started = new List<IAgentCollector>();
         try

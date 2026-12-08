@@ -60,10 +60,15 @@ public class AgentHookIntegratorTests
         Assert.Contains("claude:ok", integrator.RunAll());
         var settings = Path.Combine(claude, "settings.json");
         Assert.True(File.Exists(settings));
-        var stop = JsonNode.Parse(File.ReadAllText(settings))!["hooks"]!["stop"]!.AsArray();
-        var command = stop[0]!["command"]!.GetValue<string>();
+
+        // 官方结构：hooks.Stop -> [ { hooks: [ { type, command } ] } ]
+        var hooks = JsonNode.Parse(File.ReadAllText(settings))!["hooks"]!.AsObject();
+        Assert.Null(hooks["stop"]);
+        var stop = hooks[AgentHookIntegrator.StopKey]!.AsArray();
+        var command = stop[0]!["hooks"]![0]!["command"]!.GetValue<string>();
         Assert.Contains("--route terminal", command, StringComparison.Ordinal);
-        Assert.Contains("--window-hint WindowsTerminal", command, StringComparison.Ordinal);
+        Assert.DoesNotContain("--window-hint", command, StringComparison.Ordinal);
+        Assert.Contains(AgentHookIntegrator.NotificationKey, hooks.Select(pair => pair.Key));
     }
 
     [Fact]
@@ -75,7 +80,7 @@ public class AgentHookIntegratorTests
         var settings = Path.Combine(claude, "settings.json");
         var exe = Path.Combine(temp.Path, "AgentCue.App.exe");
 
-        // 旧版本写入的是 app-window 路由，必须被原地升级为 terminal。
+        // 旧版本写入的是扁平条目 + app-window 路由，必须升级为官方嵌套 + terminal。
         File.WriteAllText(settings, """
             {
               "hooks": {
@@ -95,9 +100,16 @@ public class AgentHookIntegratorTests
         Assert.DoesNotContain("app-window", merged, StringComparison.Ordinal);
         Assert.Contains("echo keep-me", merged, StringComparison.Ordinal);
 
-        var stop = JsonNode.Parse(merged)!["hooks"]!["stop"]!.AsArray();
-        Assert.Equal(2, stop.Count);
-        Assert.StartsWith("\"" + exe + "\"", stop[0]!["command"]!.GetValue<string>(), StringComparison.Ordinal);
+        // 小写 stop 里的 AgentCue 条目被迁走，用户条目留在原处；规范条目在大写 Stop 下。
+        var hooks = JsonNode.Parse(merged)!["hooks"]!.AsObject();
+        var legacy = hooks["stop"]!.AsArray();
+        Assert.Equal("echo keep-me", Assert.Single(legacy)!["command"]!.GetValue<string>());
+
+        var stop = hooks[AgentHookIntegrator.StopKey]!.AsArray();
+        var entry = Assert.Single(stop)!;
+        Assert.Equal(
+            "\"" + exe + "\" --emit --source claude --route terminal",
+            entry["hooks"]![0]!["command"]!.GetValue<string>());
 
         // 幂等：再次运行结果稳定。
         var stable = File.ReadAllText(settings);

@@ -16,9 +16,9 @@
     <!-- 版本号默认值：installer\AgentCue.iss 的 #ifndef 兜底值与此一致。
          实际出包由 build-installer.bat 在构建时询问并覆盖（-p:Version=...），
          因此本文件里的值只作为"直接 dotnet build/publish"时的默认值。 -->
-    <Version>0.0.7</Version>
-    <AssemblyVersion>0.0.7.0</AssemblyVersion>
-    <FileVersion>0.0.7.0</FileVersion>
+    <Version>0.0.1</Version>
+    <AssemblyVersion>0.0.1.0</AssemblyVersion>
+    <FileVersion>0.0.1.0</FileVersion>
     <Product>AgentCue</Product>
     <!-- 可执行文件、任务栏、Alt+Tab、文件资源管理器都读取该图标。 -->
     <ApplicationIcon>Assets\AgentCue.ico</ApplicationIcon>

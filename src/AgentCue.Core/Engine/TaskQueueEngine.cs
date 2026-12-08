@@ -192,7 +192,7 @@ public sealed class TaskQueueEngine
             {
                 if (evt.Timestamp >= _items[sameTask].Timestamp)
                 {
-                    _items[sameTask] = evt;
+                    _items[sameTask] = MergeEvent(_items[sameTask], evt);
                 }
 
                 // 已有更新的同任务卡片时，这条只是迟到的旧事件：丢弃，不再新增重复项。
@@ -209,13 +209,65 @@ public sealed class TaskQueueEngine
                 var delta = evt.Timestamp - _items[matchIndex].Timestamp;
                 if (delta >= TimeSpan.Zero && delta < _debounceWindow)
                 {
-                    _items[matchIndex] = evt;
+                    _items[matchIndex] = MergeEvent(_items[matchIndex], evt);
                     return;
                 }
             }
         }
 
         _items.Add(evt);
+    }
+
+    /// <summary>
+    /// 合并两条同任务事件：内容跟随最新一条，但<b>路由不得降级</b>。
+    /// <para>
+    /// 为什么需要专门保护路由：同一个工作区的任务常被两套钩子各上报一次——
+    /// Cursor 的 stop 钩子走 <c>--route workspace</c>（能精确点到编辑器窗口），
+    /// Claude Code 的 Stop 钩子走 <c>--route terminal</c>（点到终端）。
+    /// 实测后者稳定晚 20-50ms 到达，若直接整条覆盖，卡片就会携带 terminal 路由，
+    /// 用户点击时被终端路由接管，弹出的是 PowerShell 黑窗而不是 Cursor 窗口。
+    /// </para>
+    /// <para>
+    /// 因此：新事件的 <see cref="AgentTaskEvent.RouteType"/> 精度低于现存卡片时，
+    /// 保留原路由与原载荷，仅更新标题、副标题、Kind、时间戳等语义字段；
+    /// 精度更高或相同时，整体采用新事件。
+    /// </para>
+    /// </summary>
+    private static AgentTaskEvent MergeEvent(AgentTaskEvent existing, AgentTaskEvent incoming)
+    {
+        if (RoutePrecision(incoming.RouteType) < RoutePrecision(existing.RouteType))
+        {
+            // 保留更精确的路由与载荷，其余字段跟随最新事件。
+            return incoming with
+            {
+                RouteType = existing.RouteType,
+                RoutePayload = new Dictionary<string, string>(existing.RoutePayload)
+            };
+        }
+
+        return incoming;
+    }
+
+    /// <summary>
+    /// 路由精度排序：数值越大越能精确定位到具体窗口。
+    /// <list type="bullet">
+    ///   <item><c>hwnd</c> = 4：直接给定窗口句柄，最精确</item>
+    ///   <item><c>workspace</c> = 3：按工程目录名匹配编辑器窗口</item>
+    ///   <item><c>app-window</c> = 2：按进程名加标题匹配</item>
+    ///   <item><c>terminal</c> = 1：按终端线索匹配，容易落到黑窗上</item>
+    ///   <item>其它 / 空 = 0</item>
+    /// </list>
+    /// </summary>
+    private static int RoutePrecision(string? routeType)
+    {
+        return (routeType ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "hwnd" => 4,
+            "workspace" => 3,
+            "app-window" => 2,
+            "terminal" => 1,
+            _ => 0
+        };
     }
 
     /// <summary>

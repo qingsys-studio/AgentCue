@@ -229,9 +229,12 @@ public class TaskIdentityDedupTests
     }
 
     [Fact]
-    public async Task MergedCard_PreservesLatestRoutePayload()
+    public async Task MergedCard_KeepsMorePreciseRoute()
     {
-        // 合并后载荷必须来自最新一条（否则点击会跳到过时的目标窗口）。
+        // 合并后必须保留精度更高的路由：
+        // workspace 能精准点到编辑器窗口，terminal 只会落到终端黑窗上。
+        // 这里 cursor(workspace) 先到、claude(terminal) 后到，
+        // 若让后到的覆盖，用户点击就会弹 PowerShell 而不是 Cursor。
         var engine = new TaskQueueEngine(new InMemoryQueueStore(), TimeSpan.FromMilliseconds(3000));
 
         await engine.EnqueueEventAsync(EventFactory.Completed(
@@ -244,8 +247,8 @@ public class TaskIdentityDedupTests
             routePayload: new Dictionary<string, string> { ["terminalPid"] = "9001" }));
 
         var only = Assert.Single(engine.GetSnapshot());
-        Assert.Equal("terminal", only.RouteType);
-        Assert.Equal("9001", only.RoutePayload["terminalPid"]);
-        Assert.False(only.RoutePayload.ContainsKey("windowHint"));
+        Assert.Equal("workspace", only.RouteType);
+        Assert.Equal("Cursor", only.RoutePayload["windowHint"]);
+        Assert.False(only.RoutePayload.ContainsKey("terminalPid"));
     }
 }

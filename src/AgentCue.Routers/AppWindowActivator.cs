@@ -37,6 +37,13 @@ public sealed class AppWindowActivator : ITargetActivator
     /// <summary>标签页切换的硬超时预算：超过就不再等待，直接保持浏览器置顶。</summary>
     public static readonly TimeSpan DefaultTabSwitchTimeout = TimeSpan.FromMilliseconds(300);
 
+    /// <summary>
+    /// 浏览器从最小化恢复后，Chromium 重建 UIA 标签树需要一点时间。
+    /// 恢复后先让出 80ms 再尝试切换，否则首次枚举大概率拿到空树
+    /// （运行期日志中反复出现的 <c>tab-switch no-tabitem</c> 即由此产生）。
+    /// </summary>
+    public static readonly TimeSpan DefaultRestoreSettleDelay = TimeSpan.FromMilliseconds(80);
+
     /// <summary>宽松子串匹配的最小长度，避免 `app`、`exe` 等通用片段造成误命中。</summary>
     private const int MinSubstringMatchLength = 3;
 
@@ -81,7 +88,9 @@ public sealed class AppWindowActivator : ITargetActivator
         Func<string, bool>? launchUri = null,
         IBrowserTabSwitcher? tabSwitcher = null,
         Action<string>? log = null,
-        TimeSpan? tabSwitchTimeout = null)
+        TimeSpan? tabSwitchTimeout = null,
+        Func<IntPtr, bool>? isMinimized = null,
+        TimeSpan? restoreSettleDelay = null)
     {
         EnumerateWindows = enumerateWindows ?? EnumerateRealWindows;
         ActivateWindow = activate ?? Win32Native.TryRestoreAndForeground;
@@ -91,11 +100,21 @@ public sealed class AppWindowActivator : ITargetActivator
         TabSwitchTimeout = tabSwitchTimeout is { } custom && custom > TimeSpan.Zero
             ? custom
             : DefaultTabSwitchTimeout;
+        IsMinimized = isMinimized ?? Win32Native.IsMinimizedSafe;
+        RestoreSettleDelay = restoreSettleDelay is { } settle && settle >= TimeSpan.Zero
+            ? settle
+            : DefaultRestoreSettleDelay;
     }
 
     internal Func<IReadOnlyList<DesktopWindow>> EnumerateWindows { get; }
 
     internal Func<IntPtr, bool> ActivateWindow { get; }
+
+    /// <summary>判断窗口是否处于最小化；测试可注入以隔离真实 Win32 调用。</summary>
+    internal Func<IntPtr, bool> IsMinimized { get; }
+
+    /// <summary>从最小化恢复后等待 UIA 树重建的时长。</summary>
+    internal TimeSpan RestoreSettleDelay { get; }
 
     /// <summary>协议启动委托。默认走 <c>UseShellExecute</c>；测试注入假实现以隔离真实进程。</summary>
     internal Func<string, bool> LaunchUri { get; }
@@ -142,12 +161,31 @@ public sealed class AppWindowActivator : ITargetActivator
             return false;
         }
 
+        // 必须在 ActivateWindow 之前判定：它内部会 SW_RESTORE，之后就不再是"最小化"了。
+        var wasMinimized = IsMinimized(target.Hwnd);
+
         if (!ActivateWindow(target.Hwnd))
         {
             return false;
         }
 
         // 3) 浏览器标签页渐进切换：窗口已置顶，这里失败也不能让整体变成失败。
+        //    从最小化恢复时 Chromium 的 UIA 标签树需要重建时间，先让出 80ms 再尝试，
+        //    否则首次枚举常拿到空树（运行期反复出现的 no-tabitem 即由此产生）。
+        if (wasMinimized && TabSwitcher is not null)
+        {
+            try
+            {
+                await Task.Delay(RestoreSettleDelay, ct).ConfigureAwait(false);
+                Log("tab-switch settle-after-restore ms=" 
+                    + ((int)RestoreSettleDelay.TotalMilliseconds).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+            catch (OperationCanceledException)
+            {
+                return true;
+            }
+        }
+
         await TrySwitchBrowserTabAsync(target, payload, ct).ConfigureAwait(false);
         return true;
     }

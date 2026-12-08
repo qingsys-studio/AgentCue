@@ -24,6 +24,27 @@ internal static class Win32Native
         return true;
     }
 
+    /// <summary>
+    /// 窗口当前是否处于最小化状态。用于"从最小化恢复后需要等待 UIA 树重建"的判定。
+    /// 任何异常都按"未最小化"处理，不影响正常激活流程。
+    /// </summary>
+    public static bool IsMinimizedSafe(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            return IsWindow(hwnd) && IsIconic(hwnd);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     /// <summary>供路由层判断"精确句柄是否仍然可见"，避免激活已销毁的窗口。</summary>
     public static bool IsWindowVisibleSafe(IntPtr hwnd)
     {

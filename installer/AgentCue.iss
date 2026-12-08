@@ -16,7 +16,16 @@
 ; ============================================================================
 
 #define AppName "AgentCue"
-#define AppVersion "0.0.1"
+
+; 版本号支持构建时覆盖：
+;   ISCC.exe /DAppVersion=0.1.2 /DVersionInfoVersion=0.1.2.0 installer\AgentCue.iss
+; 未传入时回落到这里的默认值（仓库单一事实来源）。
+#ifndef AppVersion
+  #define AppVersion "0.0.1"
+#endif
+#ifndef VersionInfoVersion
+  #define VersionInfoVersion "0.0.1.0"
+#endif
 #define AppPublisher "AgentCue"
 #define AppExeName "AgentCue.App.exe"
 #define AppId "{{8E4B2B5A-6C3D-4F1E-9A72-5D0C3E7B91A4}"
@@ -27,17 +36,22 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
-VersionInfoVersion=0.0.1.0
+VersionInfoVersion={#VersionInfoVersion}
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription={#AppName} 安装程序
 VersionInfoProductName={#AppName}
-VersionInfoProductVersion=0.0.1.0
+VersionInfoProductVersion={#VersionInfoVersion}
 
 ; 免管理员权限，按当前用户安装。
 PrivilegesRequired=lowest
 
 ; 安装到当前用户的本地程序目录。
 DefaultDirName={localappdata}\Programs\{#AppName}
+; 始终显示「选择目标位置」页：升级安装时若沿用旧路径，用户会看不到安装位置、
+; 也无法改到新目录（此前的“安装路径没了”即由此引起）。
+DisableDirPage=no
+; 不预填上次安装目录，默认值固定为 DefaultDirName，避免旧路径（如 D:\soft\...）被静默继承。
+UsePreviousAppDir=no
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 AllowNoIcons=yes

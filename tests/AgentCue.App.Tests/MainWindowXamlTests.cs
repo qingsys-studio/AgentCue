@@ -67,7 +67,76 @@ public class MainWindowXamlTests
         Assert.Contains("CardAccent", xaml, StringComparison.Ordinal);
         Assert.Contains("ActionRequiredBadge", xaml, StringComparison.Ordinal);
         Assert.Contains("IsActionRequired", xaml, StringComparison.Ordinal);
-        Assert.Contains("#FFFFB454", xaml, StringComparison.OrdinalIgnoreCase);
+
+        // 高对比度配色：待确认 #FF9F1C / 核心亮色 #FFD166；完成态 #00F5D4。
+        Assert.Contains("#FFFF9F1C", xaml, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("#FFFFD166", xaml, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("#FF00F5D4", xaml, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void PillBreatheStoryboard_IsDeclaredWithAllThreeLayers()
+    {
+        var xaml = ReadXaml();
+
+        // 三层联动：外框发光 / 光点脉冲+扩散环 / 内底色光晕。
+        Assert.Contains("PillBreatheStoryboard", xaml, StringComparison.Ordinal);
+        Assert.Contains("PillChromeGlow", xaml, StringComparison.Ordinal);
+        Assert.Contains("PillDotScale", xaml, StringComparison.Ordinal);
+        Assert.Contains("PillHaloScale", xaml, StringComparison.Ordinal);
+        Assert.Contains("PillInnerGlow", xaml, StringComparison.Ordinal);
+
+        // 动效数值契约：BlurRadius 8→22、Opacity 0.35→0.95、光点 1.0→1.35、
+        // 光环 1.0→2.1 / 0.85→0、内光晕 0.08→0.24。
+        foreach (var expected in new[]
+                 {
+                     "From=\"8\" To=\"22\"",
+                     "From=\"0.35\" To=\"0.95\"",
+                     "From=\"1.0\" To=\"1.35\"",
+                     "From=\"1.0\" To=\"2.1\"",
+                     "From=\"0.85\" To=\"0\"",
+                     "From=\"0.08\" To=\"0.24\""
+                 })
+        {
+            Assert.Contains(expected, xaml, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void PillAnimation_OnlyRunsWhenPendingTasks()
+    {
+        var xaml = ReadXaml();
+
+        // 空闲态必须静默：动效的启停由 code-behind 依据 IsPillActive 控制，
+        // XAML 里不应出现"常驻无条件 Storyboard"。
+        Assert.DoesNotContain("RepeatBehavior=\"Forever\">\r\n                </Storyboard>", xaml, StringComparison.Ordinal);
+        Assert.Contains("PillSineEase", xaml, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EveryStoryboardTargetName_IsDeclaredInXaml()
+    {
+        // 关键回归：Storyboard.TargetName 指向不存在的名字时，WPF 只在运行期抛
+        // InvalidOperationException（或被静默忽略），编译期完全看不出来。
+        // 这里把"被引用的目标名"与"x:Name 声明"做集合比对，机械地防住这类错。
+        var xaml = ReadXaml();
+
+        var declared = System.Text.RegularExpressions.Regex
+            .Matches(xaml, @"x:Name=""([^""]+)""")
+            .Select(match => match.Groups[1].Value)
+            .ToHashSet(StringComparer.Ordinal);
+
+        var targeted = System.Text.RegularExpressions.Regex
+            .Matches(xaml, @"Storyboard\.TargetName=""([^""]+)""")
+            .Select(match => match.Groups[1].Value)
+            .ToHashSet(StringComparer.Ordinal);
+
+        Assert.NotEmpty(targeted);
+
+        var missing = targeted.Except(declared).ToArray();
+        Assert.True(
+            missing.Length == 0,
+            "Storyboard 引用了未声明的目标名: " + string.Join(", ", missing));
     }
 
     [Fact]

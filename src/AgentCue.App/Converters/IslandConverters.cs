@@ -175,30 +175,53 @@ public sealed class CardSubtitleConverter : IValueConverter
 }
 
 /// <summary>
-/// 卡片左侧强调色指示条：等待用户确认的卡片用琥珀色，其余沿用
-/// <see cref="ChannelBrushConverter"/> 的来源配色，让"已完成"与"等你做选择"在余光里就能分辨。
+/// 卡片左侧强调色指示条。
+/// <list type="bullet">
+///   <item>completed：高亮度电光青 <c>#00F5D4</c>（发光色 <c>#00C2FF</c>）</item>
+///   <item>action-required：高饱和警示琥珀橙 <c>#FF9F1C</c>（核心亮色 <c>#FFD166</c>）</item>
+/// </list>
+/// 两种状态在暗底上都有足够亮度与色差，余光即可分辨。
 /// </summary>
 public sealed class CardAccentBrushConverter : IValueConverter
 {
-    /// <summary>待确认强调色（琥珀 / 橙）。</summary>
-    public static readonly Color ActionRequiredColor = Color.FromRgb(0xFF, 0xB4, 0x54);
+    /// <summary>待确认强调色（高饱和警示琥珀橙）。</summary>
+    public static readonly Color ActionRequiredColor = Color.FromRgb(0xFF, 0x9F, 0x1C);
+
+    /// <summary>待确认核心亮色（角标文字等高对比前景）。</summary>
+    public static readonly Color ActionRequiredCoreColor = Color.FromRgb(0xFF, 0xD1, 0x66);
+
+    /// <summary>完成态主色（高亮度电光青）。</summary>
+    public static readonly Color CompletedColor = Color.FromRgb(0x00, 0xF5, 0xD4);
+
+    /// <summary>完成态发光色。</summary>
+    public static readonly Color CompletedGlowColor = Color.FromRgb(0x00, 0xC2, 0xFF);
 
     public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
         if (value is AgentCue.Core.Models.AgentTaskEvent task)
         {
-            return task.IsActionRequired
-                ? ActionRequiredBrush()
-                : ChannelBrushConverter.ChannelBrush(task.SourceId);
+            return task.IsActionRequired ? ActionRequiredBrush() : CompletedBrush();
         }
 
-        return ChannelBrushConverter.ChannelBrush(value as string);
+        if (value is bool flag)
+        {
+            // 支持直接绑定 IsActionRequired 布尔值。
+            return flag ? ActionRequiredBrush() : CompletedBrush();
+        }
+
+        return CompletedBrush();
     }
 
     /// <summary>共享一份已冻结的琥珀色画刷（跨卡片复用，避免每次绑定都新建）。</summary>
     public static SolidColorBrush ActionRequiredBrush()
     {
         return SharedActionRequiredBrush ??= CreateFrozen(ActionRequiredColor);
+    }
+
+    /// <summary>共享一份已冻结的电光青画刷。</summary>
+    public static SolidColorBrush CompletedBrush()
+    {
+        return SharedCompletedBrush ??= CreateFrozen(CompletedColor);
     }
 
     private static SolidColorBrush CreateFrozen(Color color)
@@ -209,6 +232,63 @@ public sealed class CardAccentBrushConverter : IValueConverter
     }
 
     private static SolidColorBrush? SharedActionRequiredBrush;
+
+    private static SolidColorBrush? SharedCompletedBrush;
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        throw new NotSupportedException();
+    }
+}
+
+/// <summary>
+/// 收起态胶囊的状态配色解析：值可以是 <c>action-required</c> / <c>completed</c> 字符串，
+/// 也可以是 <c>bool</c>（<c>true</c> = 待确认）。<c>ConverterParameter</c> 选择通道：
+/// <list type="bullet">
+///   <item><c>main</c>：主色画刷（边框、状态点）</item>
+///   <item><c>glow</c>：发光画刷（外框光晕、扩散环）</item>
+///   <item><c>core</c>：核心亮色画刷（高对比前景文字）</item>
+///   <item><c>color</c>：主色 <see cref="Color"/>（供 DropShadowEffect.Color 使用）</item>
+/// </list>
+/// </summary>
+public sealed class StatusBrushConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        var actionRequired = value switch
+        {
+            bool flag => flag,
+            string text => string.Equals(
+                text,
+                AgentCue.Core.Models.AgentTaskKind.ActionRequired,
+                StringComparison.OrdinalIgnoreCase),
+            _ => false
+        };
+
+        var channel = parameter as string ?? "main";
+        return channel.ToLowerInvariant() switch
+        {
+            "glow" => Frozen(actionRequired
+                ? CardAccentBrushConverter.ActionRequiredCoreColor
+                : CardAccentBrushConverter.CompletedGlowColor),
+            "core" => Frozen(actionRequired
+                ? CardAccentBrushConverter.ActionRequiredCoreColor
+                : CardAccentBrushConverter.CompletedColor),
+            "color" => actionRequired
+                ? CardAccentBrushConverter.ActionRequiredColor
+                : CardAccentBrushConverter.CompletedColor,
+            _ => actionRequired
+                ? CardAccentBrushConverter.ActionRequiredBrush()
+                : CardAccentBrushConverter.CompletedBrush()
+        };
+    }
+
+    private static SolidColorBrush Frozen(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
 
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
     {

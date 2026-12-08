@@ -28,6 +28,62 @@
         <conv:CardSubtitleConverter x:Key="CardSubtitle"/>
         <conv:CardAccentBrushConverter x:Key="CardAccent"/>
         <conv:BoolVisibilityConverter x:Key="BoolVisibility"/>
+        <conv:StatusBrushConverter x:Key="StatusBrush"/>
+
+        <!-- 呼吸缓动：正弦往复才有"吸气-呼气"的自然感。 -->
+        <SineEase x:Key="PillSineEase" EasingMode="EaseInOut"/>
+
+        <!--
+            收起态胶囊三层联动呼吸。定义在 Window.Resources 里，由 MainWindow.xaml.cs
+            通过 storyboard.Begin(this, true) 启动——这样 TargetName 解析的是整个 Window 的
+            namescope，不会踩 Style.Triggers 的 namescope 隔离陷阱。
+            数值全部来自 IslandPillAnimationSpec，由单元测试守护。
+        -->
+        <Storyboard x:Key="PillBreatheStoryboard">
+            <!-- ① 外框发光呼吸：BlurRadius 8→22、Opacity 0.35→0.95 -->
+            <DoubleAnimation Storyboard.TargetName="PillChromeGlow"
+                             Storyboard.TargetProperty="BlurRadius"
+                             From="8" To="22"
+                             Duration="0:0:0.75" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillChromeGlow"
+                             Storyboard.TargetProperty="Opacity"
+                             From="0.35" To="0.95"
+                             Duration="0:0:0.75" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <!-- ② 状态光点脉冲：Scale 1.0→1.35 -->
+            <DoubleAnimation Storyboard.TargetName="PillDotScale"
+                             Storyboard.TargetProperty="ScaleX"
+                             From="1.0" To="1.35"
+                             Duration="0:0:0.75" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillDotScale"
+                             Storyboard.TargetProperty="ScaleY"
+                             From="1.0" To="1.35"
+                             Duration="0:0:0.75" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <!-- ② 扩散光环：Scale 1.0→2.1，Opacity 0.85→0 -->
+            <DoubleAnimation Storyboard.TargetName="PillHaloScale"
+                             Storyboard.TargetProperty="ScaleX"
+                             From="1.0" To="2.1"
+                             Duration="0:0:1.5" RepeatBehavior="Forever"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillHaloScale"
+                             Storyboard.TargetProperty="ScaleY"
+                             From="1.0" To="2.1"
+                             Duration="0:0:1.5" RepeatBehavior="Forever"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillHalo"
+                             Storyboard.TargetProperty="Opacity"
+                             From="0.85" To="0"
+                             Duration="0:0:1.5" RepeatBehavior="Forever"/>
+            <!-- ③ 胶囊内底色呼吸光晕：Opacity 0.08→0.24 -->
+            <DoubleAnimation Storyboard.TargetName="PillInnerGlow"
+                             Storyboard.TargetProperty="Opacity"
+                             From="0.08" To="0.24"
+                             Duration="0:0:0.75" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+        </Storyboard>
 
         <Style TargetType="ScrollBar">
             <Setter Property="Width" Value="6"/>
@@ -168,44 +224,87 @@
             <Border CornerRadius="3" BorderThickness="1" BorderBrush="#CC7DEBFF"/>
         </Grid>
 
-        <Border Width="280" Height="34" CornerRadius="17" BorderThickness="1" Cursor="Hand"
-                MouseLeftButtonUp="OnPillClicked"
-                Visibility="{Binding VisualState, Converter={StaticResource StateVisibility}, ConverterParameter=Pill}"
-                BorderBrush="#663DDCFF">
-            <Border.Background>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                    <GradientStop Color="#F21C2230" Offset="0"/>
-                    <GradientStop Color="#EE101218" Offset="1"/>
-                </LinearGradientBrush>
-            </Border.Background>
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <Border Width="18" Height="18" CornerRadius="9" Margin="10,0,8,0">
-                    <Border.Style>
-                        <Style TargetType="Border">
-                            <Setter Property="Background" Value="#FF3DDCFF"/>
-                            <Style.Triggers>
-                                <!-- 队列内存在任一待确认项即转琥珀：收起状态下也能看出"有待我处理"。 -->
-                                <DataTrigger Binding="{Binding HasActionRequired}" Value="True">
-                                    <Setter Property="Background" Value="#FFFFB454"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Border.Style>
-                    <TextBlock Text="{Binding BadgeText}" Foreground="#FF041018" FontSize="10" FontWeight="Bold"
-                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                </Border>
-                <TextBlock Grid.Column="1" Text="{Binding LatestTitle}" Foreground="#FFF5F8FC" FontSize="12.5"
-                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                <TextBlock Grid.Column="2" Text="{Binding LatestChannelLabel}" Margin="8,0,12,0" FontSize="11"
-                           FontWeight="SemiBold" VerticalAlignment="Center"
-                           Foreground="{Binding LatestSourceId, Converter={StaticResource ChannelBrush}}"/>
-            </Grid>
-        </Border>
+        <!--
+            收起态挂顶胶囊：三层联动呼吸（仅在 IsPillActive 为真时运行）。
+              1) 外框发光呼吸：边框取状态主色，DropShadowEffect 的 BlurRadius 8→22、
+                 Opacity 0.35→0.95，1.5s SineEase 往复；
+              2) 状态光点脉冲 + 扩散光环：光点 Scale 1.0→1.35，
+                 外层同色环 Scale 1.0→2.1、Opacity 0.85→0；
+              3) 胶囊内底色呼吸光晕：状态色微光层 Opacity 0.08→0.24。
+            空闲态（PendingCount == 0）不启动任何动画，保持克制静默。
+        -->
+        <Grid x:Name="PillHost" Width="280" Height="34" Cursor="Hand"
+              MouseLeftButtonUp="OnPillClicked"
+              Visibility="{Binding VisualState, Converter={StaticResource StateVisibility}, ConverterParameter=Pill}">
+
+            <!-- ① 外框发光呼吸：单一发光层，Color 由 code-behind 按状态设置（避免 Freezable 绑定失效） -->
+            <Border x:Name="PillChrome" CornerRadius="17" BorderThickness="1.5"
+                    IsHitTestVisible="False"
+                    BorderBrush="{Binding PillStatusKind, Converter={StaticResource StatusBrush}}">
+                <Border.Effect>
+                    <DropShadowEffect x:Name="PillChromeGlow" BlurRadius="8" Opacity="0.35" ShadowDepth="0"
+                                      Color="#00F5D4"/>
+                </Border.Effect>
+            </Border>
+
+            <!-- ② 扩散光环（位于胶囊外侧，随动画放大淡出） -->
+            <Border x:Name="PillHalo" CornerRadius="17" BorderThickness="2" Opacity="0"
+                    IsHitTestVisible="False"
+                    BorderBrush="{Binding PillStatusKind, Converter={StaticResource StatusBrush}, ConverterParameter=glow}"
+                    RenderTransformOrigin="0.5,0.5">
+                <Border.RenderTransform>
+                    <ScaleTransform x:Name="PillHaloScale" ScaleX="1.0" ScaleY="1.0"/>
+                </Border.RenderTransform>
+            </Border>
+
+            <!-- 胶囊主体 -->
+            <Border CornerRadius="17" BorderThickness="1"
+                    BorderBrush="{Binding PillStatusKind, Converter={StaticResource StatusBrush}}">
+                <Grid>
+                    <!-- 底色：深色渐变打底 -->
+                    <Border CornerRadius="16">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#F21C2230" Offset="0"/>
+                                <GradientStop Color="#EE101218" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Border.Background>
+                    </Border>
+
+                    <!-- ③ 状态色微光层：随呼吸在 0.08 ↔ 0.24 之间起伏 -->
+                    <Border x:Name="PillInnerGlow" CornerRadius="16" Opacity="0.08" IsHitTestVisible="False"
+                            Background="{Binding PillStatusKind, Converter={StaticResource StatusBrush}, ConverterParameter=glow}"/>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- ② 状态光点：外圈扩散环 + 内圈实心点，同步脉冲 -->
+                        <Grid Grid.Column="0" Width="18" Height="18" Margin="10,0,8,0"
+                              RenderTransformOrigin="0.5,0.5">
+                            <Grid.RenderTransform>
+                                <ScaleTransform x:Name="PillDotScale" ScaleX="1.0" ScaleY="1.0"/>
+                            </Grid.RenderTransform>
+                            <Border CornerRadius="9" BorderThickness="2" IsHitTestVisible="False"
+                                    BorderBrush="{Binding PillStatusKind, Converter={StaticResource StatusBrush}, ConverterParameter=glow}"/>
+                            <Border Margin="3" CornerRadius="6"
+                                    Background="{Binding PillStatusKind, Converter={StaticResource StatusBrush}}"/>
+                            <TextBlock Text="{Binding BadgeText}" Foreground="#FF041018" FontSize="10" FontWeight="Bold"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <TextBlock Grid.Column="1" Text="{Binding LatestTitle}" Foreground="#FFF5F8FC" FontSize="12.5"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Grid.Column="2" Text="{Binding LatestChannelLabel}" Margin="8,0,12,0" FontSize="11"
+                                   FontWeight="SemiBold" VerticalAlignment="Center"
+                                   Foreground="{Binding LatestSourceId, Converter={StaticResource ChannelBrush}}"/>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
 
         <Border Width="340" MaxHeight="360" CornerRadius="18" BorderThickness="1" BorderBrush="#773DDCFF" Padding="8,8,8,6"
                 Visibility="{Binding VisualState, Converter={StaticResource StateVisibility}, ConverterParameter=Expanded}">
@@ -246,13 +345,13 @@
                                                 <StackPanel Orientation="Horizontal">
                                                     <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
                                                                Foreground="#FFF7F9FC" TextTrimming="CharacterEllipsis"/>
-                                                    <!-- 待确认角标：仅 action-required 卡片显示，一眼区分"完成"与"等你选"。 -->
+                                                    <!-- 待确认角标：仅 action-required 卡片显示。高对比度琥珀底 + 亮橙文字。 -->
                                                     <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="4"
-                                                            VerticalAlignment="Center" Background="#33FFB454"
-                                                            BorderBrush="#99FFB454" BorderThickness="1"
+                                                            VerticalAlignment="Center" Background="#4DFF9F1C"
+                                                            BorderBrush="#FFFF9F1C" BorderThickness="1"
                                                             Visibility="{Binding IsActionRequired, Converter={StaticResource BoolVisibility}}">
                                                         <TextBlock Text="{Binding DataContext.ActionRequiredBadge, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                   FontSize="9.5" FontWeight="SemiBold" Foreground="#FFFFD9A0"/>
+                                                                   FontSize="9.5" FontWeight="SemiBold" Foreground="#FFFFD166"/>
                                                     </Border>
                                                 </StackPanel>
                                                 <TextBlock Text="{Binding Converter={StaticResource CardSubtitle}}"
@@ -272,11 +371,11 @@
                                                                         <Setter Property="Foreground" Value="#FFFF8D7A"/>
                                                                     </DataTrigger>
                                                                     <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Completed}">
-                                                                        <Setter Property="Foreground" Value="#FF8FE7FF"/>
+                                                                        <Setter Property="Foreground" Value="#FF00F5D4"/>
                                                                     </DataTrigger>
-                                                                    <!-- 放最后：待确认优先于任何任务态配色。 -->
+                                                                    <!-- 放最后：待确认优先于任何任务态配色，用核心亮色 #FFD166 保证高对比。 -->
                                                                     <DataTrigger Binding="{Binding IsActionRequired}" Value="True">
-                                                                        <Setter Property="Foreground" Value="#FFFFC072"/>
+                                                                        <Setter Property="Foreground" Value="#FFFFD166"/>
                                                                     </DataTrigger>
                                                                 </Style.Triggers>
                                                             </Style>

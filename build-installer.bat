@@ -4,44 +4,94 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 rem ===========================================================================
-rem  build-installer.bat —— 一键构建 AgentCue 标准 Windows 安装包
+rem  build-installer.bat —— 一键构建 AgentCue 安装包（唯一构建入口）
+rem
+rem  产物：dist-installer\AgentCue-Setup-<版本>.exe
+rem        中间目录 dist-installer\app\ 会在编译成功后自动删除，
+rem        最终只留下一个可直接分发的安装包。
 rem
 rem  流程：
-rem    1. 自包含单文件发布（免装 .NET 10 运行时）到 dist-installer\app\
-rem    2. 探测 Inno Setup 编译器 ISCC.exe
-rem    3. 编译 installer\AgentCue.iss -> dist-installer\AgentCue-Setup-0.0.1.exe
-rem
-rem  与 publish-dist.bat 的分工：
-rem    publish-dist.bat   日常快速调试，dist\ 下带 portable.flag 自隔离
-rem    build-installer.bat 面向终端用户，产出标准安装包
+rem    1. 询问版本号（直接回车 = 默认 0.0.1）
+rem    2. 自包含发布到临时暂存目录
+rem    3. 探测 Inno Setup 编译器 ISCC.exe
+rem    4. 编译安装包，随后清理暂存目录
 rem
 rem  退出码：
 rem    0 = 安装包构建成功
-rem    1 = dotnet publish 失败
-rem    2 = 未检测到 Inno Setup（自包含程序目录已保留）
+rem    1 = 版本号非法 / dotnet publish 失败 / 安装脚本缺失
+rem    2 = 未检测到 Inno Setup（暂存目录已清理）
 rem    3 = ISCC 编译失败
 rem ===========================================================================
 
-set "APP_VERSION=0.0.1"
+rem --- 默认版本号（与 src\AgentCue.App\AgentCue.App.csproj 保持一致）----------
+set "DEFAULT_VERSION=0.0.1"
+
 set "STAGE_DIR=%~dp0dist-installer\app"
-set "SETUP_FILE=%~dp0dist-installer\AgentCue-Setup-%APP_VERSION%.exe"
+set "OUT_DIR=%~dp0dist-installer"
 set "ISS_FILE=%~dp0installer\AgentCue.iss"
 
 echo.
 echo ============================================================
-echo   AgentCue %APP_VERSION% - 标准安装包构建
+echo   AgentCue - 安装包构建
+echo ============================================================
+echo.
+
+rem --- 1. 询问版本号 ---------------------------------------------------------
+echo 请输入版本号（纯数字 3 段或 4 段，例如 0.0.1 或 1.2.3.4）。
+echo 直接按回车使用默认值：%DEFAULT_VERSION%
+echo.
+set "APP_VERSION="
+set /p "APP_VERSION=版本号: "
+
+if not defined APP_VERSION set "APP_VERSION=%DEFAULT_VERSION%"
+rem 去掉用户可能误粘的空格。
+for /f "tokens=* delims= " %%A in ("!APP_VERSION!") do set "APP_VERSION=%%A"
+set "APP_VERSION=!APP_VERSION: =!"
+
+rem 校验：严格纯数字，3 段或 4 段（如 0.0.1 / 1.2.3.4）。
+rem 刻意不支持 -beta 之类后缀：Inno Setup 的 AppVersion 只接受
+rem x.y.z[.w] 形式的整数段，带后缀会直接编译失败。版本号还会拼进
+rem 文件名与 ISCC 命令行，纯数字也天然挡住了引号/空格/斜杠等破坏性字符。
+echo(!APP_VERSION!|findstr /R /C:"^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" /C:"^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" >nul
+if errorlevel 1 (
+    echo.
+    echo [错误] 版本号格式非法："!APP_VERSION!"
+    echo        只接受纯数字的 3 段或 4 段，例如 0.0.1 或 1.2.3.4
+    echo.
+    pause
+    exit /b 1
+)
+
+rem 程序集与安装包的文件版本都要求四段（0.0.1 -^> 0.0.1.0）。
+set "VERSION_INFO="
+echo(!APP_VERSION!.|findstr /R /C:"^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.$" >nul
+if errorlevel 1 (
+    set "VERSION_INFO=!APP_VERSION!.0"
+) else (
+    set "VERSION_INFO=!APP_VERSION!"
+)
+
+set "SETUP_FILE=%OUT_DIR%\AgentCue-Setup-!APP_VERSION!.exe"
+
+echo.
+echo   版本号：!APP_VERSION!
+echo   输出  ：%SETUP_FILE%
+echo.
+
+echo ============================================================
+echo   AgentCue !APP_VERSION! - 安装包构建
 echo ============================================================
 echo.
 
 rem --- 0. 结束正在运行的进程，避免覆盖暂存目录时 Access denied ---------------
 call :kill_running
 
-rem --- 1. 自包含（非单文件）发布 ------------------------------------------
+rem --- 2. 自包含（非单文件）发布 ------------------------------------------
 rem 刻意不使用 PublishSingleFile：单文件模式每次 --emit 都要先把
 rem 70+MB 内容解压到临时目录，实测单次调用接近 2 秒，会明显拖慢
 rem Cursor/Claude 的 stop 钩子。改为普通目录发布，由 Inno Setup
 rem 统一做 LZMA2 压缩成一个安装包，运行期直接加载 DLL，无需解压。
-echo [1/3] 正在发布自包含程序到 dist-installer\app\ ...
+echo [1/3] 正在发布自包含程序到暂存目录 ...
 if exist "%STAGE_DIR%" rmdir /s /q "%STAGE_DIR%"
 mkdir "%STAGE_DIR%" >nul 2>&1
 
@@ -49,6 +99,9 @@ dotnet publish src/AgentCue.App/AgentCue.App.csproj ^
     -c Release ^
     -r win-x64 ^
     --self-contained true ^
+    -p:Version=!APP_VERSION! ^
+    -p:AssemblyVersion=!VERSION_INFO! ^
+    -p:FileVersion=!VERSION_INFO! ^
     -p:DebugType=none ^
     -p:DebugSymbols=false ^
     -o "%STAGE_DIR%"
@@ -56,6 +109,8 @@ dotnet publish src/AgentCue.App/AgentCue.App.csproj ^
 if errorlevel 1 (
     echo.
     echo [错误] dotnet publish 失败，无法继续构建安装包。
+    call :cleanup_stage
+    pause
     exit /b 1
 )
 
@@ -63,6 +118,8 @@ rem 自包含产物必须包含主 exe 与依赖 DLL；缺少它会导致安装�
 if not exist "%STAGE_DIR%\AgentCue.App.exe" (
     echo.
     echo [错误] 未找到 %STAGE_DIR%\AgentCue.App.exe
+    call :cleanup_stage
+    pause
     exit /b 1
 )
 
@@ -72,19 +129,18 @@ if exist "%STAGE_DIR%\portable.flag" del /q "%STAGE_DIR%\portable.flag" >nul 2>&
 rem 调试符号不随安装包分发。
 if exist "%STAGE_DIR%\*.pdb" del /q "%STAGE_DIR%\*.pdb" >nul 2>&1
 
-for %%F in ("%STAGE_DIR%\AgentCue.App.exe") do set "EXE_SIZE=%%~zF"
-set /a EXE_MB=!EXE_SIZE! / 1048576
-echo       主程序：AgentCue.App.exe  !EXE_SIZE! 字节 ^(约 !EXE_MB! MB^)
 call :dir_size "%STAGE_DIR%"
-echo       暂存目录总计：!DIR_SIZE_MB! MB ^(%STAGE_DIR%^)
+echo       暂存目录总计：!DIR_SIZE_MB! MB
 
 if not exist "%ISS_FILE%" (
     echo.
     echo [错误] 未找到安装脚本 %ISS_FILE%
+    call :cleanup_stage
+    pause
     exit /b 1
 )
 
-rem --- 2. 探测 Inno Setup 编译器 ------------------------------------------
+rem --- 3. 探测并调用 Inno Setup 编译器 ------------------------------------
 echo.
 echo [2/3] 正在探测 Inno Setup 编译器 ISCC.exe ...
 set "ISCC="
@@ -94,23 +150,29 @@ if not defined ISCC goto :no_iscc
 
 echo       已检测到：!ISCC!
 echo.
-
-rem --- 3. 编译安装包 ------------------------------------------------------
 echo [3/3] 正在编译安装包 ...
 if exist "%SETUP_FILE%" del /q "%SETUP_FILE%" >nul 2>&1
 
-"!ISCC!" "%ISS_FILE%"
+rem 通过 /D 把版本号传给 .iss，脚本内的 #ifndef 默认值仍作为兜底。
+"!ISCC!" /DAppVersion=!APP_VERSION! /DVersionInfoVersion=!VERSION_INFO! "%ISS_FILE%"
 if errorlevel 1 (
     echo.
     echo [错误] ISCC 编译失败，请查看上方编译器输出。
+    call :cleanup_stage
+    pause
     exit /b 3
 )
 
 if not exist "%SETUP_FILE%" (
     echo.
     echo [错误] 编译完成但未生成 %SETUP_FILE%
+    call :cleanup_stage
+    pause
     exit /b 3
 )
+
+rem 编译成功：删除 app\ 暂存目录，让输出目录只剩一个安装包。
+call :cleanup_stage
 
 for %%F in ("%SETUP_FILE%") do set "SETUP_SIZE=%%~zF"
 set /a SETUP_MB=!SETUP_SIZE! / 1048576
@@ -123,11 +185,12 @@ echo   安装包：%SETUP_FILE%
 echo   大小  ：!SETUP_SIZE! 字节 ^(约 !SETUP_MB! MB^)
 echo.
 echo   特性：免管理员权限 / 按当前用户安装 / 自包含 .NET 运行时
-echo   安装路径：%%LOCALAPPDATA%%\Programs\AgentCue
-echo   数据路径：%%LOCALAPPDATA%%\AgentCue  ^(卸载不会删除^)
+echo   默认安装路径：%%LOCALAPPDATA%%\Programs\AgentCue  ^(安装时可自行更改^)
+echo   数据路径：    %%LOCALAPPDATA%%\AgentCue  ^(卸载不会删除^)
 echo ============================================================
 echo.
-explorer "%~dp0dist-installer"
+explorer "%OUT_DIR%"
+pause
 exit /b 0
 
 rem ===========================================================================
@@ -137,10 +200,6 @@ echo ============================================================
 echo   未检测到 Inno Setup 编译器 ISCC.exe
 echo ============================================================
 echo.
-echo   自包含程序目录已构建完成并保留：
-echo     %STAGE_DIR%
-echo   可直接拷贝该目录运行，但尚未生成标准安装包。
-echo.
 echo   如需生成安装包，请先安装 Inno Setup 6：
 echo     https://jrsoftware.org/isdl.php
 echo.
@@ -149,6 +208,8 @@ echo   若安装在非默认目录，可设置环境变量 ISCC 指向 ISCC.exe�
 echo     set ISCC=^<你的Inno安装路径^>\ISCC.exe
 echo ============================================================
 echo.
+call :cleanup_stage
+pause
 exit /b 2
 
 rem ===========================================================================
@@ -191,6 +252,13 @@ for /f "tokens=2,*" %%A in ('reg query "HKLM\Software\WOW6432Node\Microsoft\Wind
         set "ISCC=%%BISCC.exe"
         exit /b 0
     )
+)
+exit /b 0
+
+:cleanup_stage
+rem 删除 app\ 暂存目录：安装包已生成，中间文件不再需要。
+if exist "%STAGE_DIR%" (
+    rmdir /s /q "%STAGE_DIR%" >nul 2>&1
 )
 exit /b 0
 

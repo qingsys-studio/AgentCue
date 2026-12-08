@@ -28,8 +28,13 @@ namespace AgentCue.App.Services;
 /// </summary>
 public sealed class BrowserTabUiaSwitcher : IBrowserTabSwitcher
 {
-    /// <summary>BFS 最大深度：浏览器标签条通常在根下 3-5 层，6 层足够且能挡住深树。</summary>
-    public const int MaxSearchDepth = 6;
+    /// <summary>
+    /// BFS 最大深度。Chromium 顶栏 TabStrip 在部分版本 / 多工具栏布局下层级较深
+    /// （实测可超过 6 层），原先的 6 层会在找到 Tab 容器前就被截断。
+    /// 放宽到 12 层；深度不是性能风险来源——真正的风险是网页 DOM，
+    /// 已由"遇 <see cref="ControlType.Document"/> 立即剪枝"彻底避开。
+    /// </summary>
+    public const int MaxSearchDepth = 12;
 
     /// <summary>全局请求序号：只有序号最新的请求才允许执行 Select()/Invoke()。</summary>
     private static long _requestSequence;
@@ -114,10 +119,18 @@ public sealed class BrowserTabUiaSwitcher : IBrowserTabSwitcher
                 return false;
             }
 
-            var names = CollectTabNames(root, started, timeout, ct, out var tabs);
+            var names = CollectTabNames(root, started, timeout, ct, out var tabs, out var containerCount);
             if (names.Count == 0 || tabs.Count == 0)
             {
-                _log("tab-switch no-tabitem");
+                // 诊断增强：明确区分"连 Tab 容器都没找到"与"找到容器但无 TabItem"，
+                // 这两种情况对应的根因完全不同（深度/剪枝问题 vs 浏览器暴露方式问题）。
+                _log(
+                    "tab-switch no-tabitem containers="
+                    + containerCount.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + " tabs="
+                    + names.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + " maxDepth="
+                    + MaxSearchDepth.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 return false;
             }
 
@@ -125,8 +138,11 @@ public sealed class BrowserTabUiaSwitcher : IBrowserTabSwitcher
             if (index < 0 || index >= tabs.Count)
             {
                 _log(
-                    "tab-switch no-match tabs="
-                    + names.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    "tab-switch no-match containers="
+                    + containerCount.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + " tabs="
+                    + names.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + " names=[" + JoinNames(names) + "]");
                 return false;
             }
 
@@ -171,20 +187,24 @@ public sealed class BrowserTabUiaSwitcher : IBrowserTabSwitcher
 
     /// <summary>
     /// 有界 BFS：深度上限 <see cref="MaxSearchDepth"/>，遇到 Document 剪枝。
-    /// 只收集 <see cref="ControlType.Tab"/>，再在其直接子节点里取 TabItem。
+    /// 优先收集 <see cref="ControlType.Tab"/> 容器下的 TabItem；容器缺失时回退到零散 TabItem。
     /// </summary>
     private List<string> CollectTabNames(
         AutomationElement root,
         DateTimeOffset started,
         TimeSpan timeout,
         CancellationToken ct,
-        out List<AutomationElement> tabs)
+        out List<AutomationElement> tabs,
+        out int containerCount)
     {
         tabs = [];
         var names = new List<string>();
 
+        var walk = WalkTabStructure(root, started, timeout, ct);
+        containerCount = walk.Containers.Count;
+
         var tabItems = new List<AutomationElement>();
-        foreach (var tabContainer in FindTabContainers(root, started, timeout, ct))
+        foreach (var tabContainer in walk.Containers)
         {
             if (IsOverBudget(started, timeout, ct))
             {
@@ -192,6 +212,13 @@ public sealed class BrowserTabUiaSwitcher : IBrowserTabSwitcher
             }
 
             CollectTabItems(tabContainer, tabItems, started, timeout, ct);
+        }
+
+        // 部分 Chromium 版本不暴露 ControlType.Tab 容器，只有零散 TabItem：
+        // 回退到 BFS 过程中直接遇到的 TabItem（仍在剪枝后的有界范围内）。
+        if (tabItems.Count == 0)
+        {
+            tabItems.AddRange(walk.LooseTabItems);
         }
 
         foreach (var item in tabItems)
@@ -202,17 +229,28 @@ public sealed class BrowserTabUiaSwitcher : IBrowserTabSwitcher
         return names;
     }
 
+    /// <summary>一次有界 BFS 的产物：Tab 容器 + 直接遇到的 TabItem（兜底用）。</summary>
+    private readonly record struct TabWalkResult(
+        List<AutomationElement> Containers,
+        List<AutomationElement> LooseTabItems);
+
     /// <summary>
-    /// 有界广度优先查找 <see cref="ControlType.Tab"/> 容器。
-    /// 关键剪枝：命中 <see cref="ControlType.Document"/> 的子树整体跳过（网页 DOM）。
+    /// 有界广度优先遍历，同时收集 <see cref="ControlType.Tab"/> 容器与
+    /// <see cref="ControlType.TabItem"/> 节点。
+    /// <para>
+    /// 关键剪枝：命中 <see cref="ControlType.Document"/> 的子树整体跳过——
+    /// 那是网页渲染 DOM，节点数以千计且永不含浏览器标签条。
+    /// 每步都检查预算与取消令牌。
+    /// </para>
     /// </summary>
-    private static List<AutomationElement> FindTabContainers(
+    private static TabWalkResult WalkTabStructure(
         AutomationElement root,
         DateTimeOffset started,
         TimeSpan timeout,
         CancellationToken ct)
     {
         var found = new List<AutomationElement>();
+        var looseTabItems = new List<AutomationElement>();
         var queue = new Queue<(AutomationElement Element, int Depth)>();
         queue.Enqueue((root, 0));
 
@@ -246,21 +284,16 @@ public sealed class BrowserTabUiaSwitcher : IBrowserTabSwitcher
                     break;
                 }
 
-                ControlType? type = null;
-                try
-                {
-                    type = child.Current.ControlType;
-                }
-                catch (Exception)
-                {
-                    // 元素在遍历期间消失：跳过它，继续兄弟节点。
-                }
-
+                var type = ReadControlType(child);
                 if (type is not null)
                 {
                     if (type == ControlType.Tab)
                     {
                         found.Add(child);
+                    }
+                    else if (type == ControlType.TabItem)
+                    {
+                        looseTabItems.Add(child);
                     }
                     else if (type != ControlType.Document)
                     {
@@ -280,7 +313,7 @@ public sealed class BrowserTabUiaSwitcher : IBrowserTabSwitcher
             }
         }
 
-        return found;
+        return new TabWalkResult(found, looseTabItems);
     }
 
     /// <summary>在 Tab 容器下取 TabItem（先看直接子节点，再有限下探一层）。</summary>
@@ -431,8 +464,24 @@ public sealed class BrowserTabUiaSwitcher : IBrowserTabSwitcher
         return ct.IsCancellationRequested || DateTimeOffset.UtcNow - started >= timeout;
     }
 
-    private static string Shorten(string? value)
+    /// <summary>拼接标签名用于诊断日志（截断到合理长度，避免日志被长标题撑爆）。</summary>
+    private static string JoinNames(IReadOnlyList<string> names)
     {
+        if (names.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var parts = new string[names.Count];
+        for (var i = 0; i < names.Count; i++)
+        {
+            parts[i] = Shorten(names[i]);
+        }
+
+        return string.Join('|', parts);
+    }
+
+    private static string Shorten(string? value)    {
         if (string.IsNullOrWhiteSpace(value))
         {
             return "-";

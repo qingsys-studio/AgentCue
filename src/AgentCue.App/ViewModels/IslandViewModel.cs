@@ -102,6 +102,9 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
             {
                 HeaderText = _l10n.Format("Island.Header", value);
                 BadgeText = value > 99 ? "99+" : value.ToString();
+
+                // 胶囊动效只在有任务时运行；空闲态必须静默。
+                OnPropertyChanged(nameof(IsPillActive));
             }
         }
     }
@@ -153,6 +156,18 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     /// 队列内只要有一条 <c>action-required</c> 就为 <c>true</c>。
     /// </summary>
     public bool HasActionRequired => _latestIsActionRequired;
+
+    /// <summary>
+    /// 收起态胶囊的驱动状态：有待确认 → <c>action-required</c>，否则 <c>completed</c>。
+    /// XAML 用它切换配色与动效；空闲态（PendingCount == 0）由 <see cref="IsPillActive"/> 单独控制，
+    /// 保证"空闲保持克制静默"。
+    /// </summary>
+    public string PillStatusKind => _latestIsActionRequired
+        ? AgentTaskKind.ActionRequired
+        : AgentTaskKind.Completed;
+
+    /// <summary>胶囊动效是否应当运行：只有确实有任务时才呼吸，空闲态不打扰。</summary>
+    public bool IsPillActive => _pendingCount > 0;
 
     public string HeaderText
     {
@@ -381,6 +396,7 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         if (SetField(ref _latestIsActionRequired, hasActionRequired, nameof(LatestIsActionRequired)))
         {
             OnPropertyChanged(nameof(HasActionRequired));
+            OnPropertyChanged(nameof(PillStatusKind));
         }
 
         VisualState = AfterQueueChanged(VisualState, items.Count);

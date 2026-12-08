@@ -5,6 +5,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using AgentCue.App.Converters;
 using AgentCue.App.Interop;
 using AgentCue.App.Services;
 using AgentCue.App.ViewModels;
@@ -19,6 +20,7 @@ public partial class MainWindow : Window
     private bool _placed;
     private bool _suppressCollapse;
     private Storyboard? _idleBarStoryboard;
+    private Storyboard? _pillStoryboard;
 
     public MainWindow(IslandViewModel viewModel)
     {
@@ -28,6 +30,8 @@ public partial class MainWindow : Window
         DataContext = viewModel;
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        ApplyPillStatus();
+        StartPillAnimation();
     }
 
     public void ToggleIslandVisibility()
@@ -35,6 +39,7 @@ public partial class MainWindow : Window
         if (IsVisible)
         {
             Hide();
+            StopPillAnimation();
             return;
         }
 
@@ -42,6 +47,7 @@ public partial class MainWindow : Window
         ApplyChrome();
         CenterOnPrimaryScreen();
         StartIdleBarAnimation();
+        StartPillAnimation();
     }
 
     public void PrepareForExit()
@@ -99,10 +105,12 @@ public partial class MainWindow : Window
         {
             e.Cancel = true;
             Hide();
+            StopPillAnimation();
             return;
         }
 
         StopIdleBarAnimation();
+        StopPillAnimation();
         _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         base.OnClosing(e);
@@ -116,10 +124,23 @@ public partial class MainWindow : Window
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        // 胶囊状态/忙碌度变化：刷新发光色与动效启停。
+        if (e.PropertyName is nameof(IslandViewModel.HasActionRequired)
+            or nameof(IslandViewModel.IsPillActive)
+            or nameof(IslandViewModel.PillStatusKind))
+        {
+            ApplyPillStatus();
+            StartPillAnimation();
+        }
+
         if (e.PropertyName != nameof(IslandViewModel.VisualState))
         {
             return;
         }
+
+        // 视觉状态切换：胶囊显示/隐藏时同步启停呼吸动效。
+        ApplyPillStatus();
+        StartPillAnimation();
 
         ApplyChrome();
         if (_viewModel.VisualState != IslandVisualState.Expanded)
@@ -169,6 +190,63 @@ public partial class MainWindow : Window
         }
 
         Topmost = true;
+    }
+
+    /// <summary>
+    /// 按当前语义状态设置胶囊发光色。
+    /// <para>
+    /// <c>DropShadowEffect</c> 是 Freezable、不在视觉树里，直接对它做数据绑定会静默失效
+    /// （WPF 不会报错，但值永远不变）。因此改由代码在状态变化时显式赋值，最稳。
+    /// </para>
+    /// </summary>
+    private void ApplyPillStatus()
+    {
+        if (PillChromeGlow is null)
+        {
+            return;
+        }
+
+        var color = _viewModel.HasActionRequired
+            ? CardAccentBrushConverter.ActionRequiredColor
+            : CardAccentBrushConverter.CompletedColor;
+        PillChromeGlow.Color = color;
+    }
+
+    /// <summary>
+    /// 启动/停止胶囊三层呼吸。
+    /// 只有"确实有任务"（<see cref="IslandViewModel.IsPillActive"/>）时才呼吸，
+    /// 空闲态必须克制静默——否则常驻动效会持续消耗合成线程并干扰用户。
+    /// </summary>
+    private void StartPillAnimation()
+    {
+        // 三个条件缺一不可：有任务 / 处于胶囊态 / 窗口可见。
+        // 展开态与隐藏态下胶囊不可见，继续跑动画只会白占合成线程。
+        if (!_viewModel.IsPillActive
+            || _viewModel.VisualState != IslandVisualState.Pill
+            || !IsVisible)
+        {
+            StopPillAnimation();
+            return;
+        }
+
+        if (_pillStoryboard is not null)
+        {
+            return;
+        }
+
+        if (TryFindResource("PillBreatheStoryboard") is not Storyboard storyboard)
+        {
+            return;
+        }
+
+        _pillStoryboard = storyboard;
+        storyboard.Begin(this, isControllable: true);
+    }
+
+    private void StopPillAnimation()
+    {
+        _pillStoryboard?.Stop(this);
+        _pillStoryboard = null;
     }
 
     /// <summary>

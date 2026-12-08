@@ -107,10 +107,24 @@ public class BrowserTabUiaSwitcherTests
     }
 
     [Fact]
-    public void BoundedTraversalDepth_IsSix()
+    public void BoundedTraversalDepth_IsTwelve()
     {
-        // P1-1 回归：深度上限必须存在且为 6，防止有人改回全量 Descendants 扫描。
-        Assert.Equal(6, BrowserTabUiaSwitcher.MaxSearchDepth);
+        // P1-1 回归：深度上限必须存在。放宽到 12 是因为 Chromium 顶栏 TabStrip
+        // 在部分版本/多工具栏布局下层级会超过 6 层，原来的 6 层会在找到 Tab 前被截断。
+        // 真正的防护不是深度，而是"遇 Document 立即剪枝"。
+        Assert.Equal(12, BrowserTabUiaSwitcher.MaxSearchDepth);
+    }
+
+    [Theory]
+    [InlineData(6)]
+    [InlineData(10)]
+    [InlineData(12)]
+    public void MaxSearchDepth_IsLargeEnoughForChromiumTabStrip(int chromiumTabStripDepth)
+    {
+        // 边界：旧上限 6 层会截断较深布局；新上限必须覆盖到 12 层。
+        Assert.True(
+            BrowserTabUiaSwitcher.MaxSearchDepth >= chromiumTabStripDepth,
+            $"深度上限 {BrowserTabUiaSwitcher.MaxSearchDepth} 不足以覆盖 {chromiumTabStripDepth} 层");
     }
 
     [Fact]

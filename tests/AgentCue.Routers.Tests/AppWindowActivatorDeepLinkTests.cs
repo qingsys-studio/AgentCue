@@ -440,6 +440,105 @@ public class AppWindowActivatorDeepLinkTests
         Assert.Equal(AppWindowActivator.DefaultTabSwitchTimeout, activator.TabSwitchTimeout);
     }
 
+    [Fact]
+    public async Task MinimizedBrowser_WaitsSettleDelayBeforeTabSwitch()
+    {
+        // 回归：从最小化恢复后，Chromium UIA 标签树需要重建时间。
+        // 必须"先置顶 → 等待 → 再切换"，否则首次枚举拿到空树（运行期 no-tabitem 的根因）。
+        var switcher = new RecordingSwitcher(result: true);
+        var order = new List<string>();
+        var activator = new AppWindowActivator(
+            () => [new DesktopWindow(ChromeHwnd, "Gemini - Chrome", "chrome")],
+            hwnd =>
+            {
+                order.Add("activate");
+                return true;
+            },
+            _ => false,
+            new RecordingSwitcherWrapper(switcher, order.Add),
+            message =>
+            {
+                // 恢复等待是通过日志 "tab-switch settle-after-restore" 留痕的。
+                if (message.Contains("settle-after-restore", StringComparison.Ordinal))
+                {
+                    order.Add("settle");
+                }
+            },
+            isMinimized: _ => true,
+            restoreSettleDelay: TimeSpan.FromMilliseconds(80));
+
+        var ok = await activator.ActivateAsync(
+            new Dictionary<string, string>
+            {
+                ["appHint"] = "chrome",
+                ["tabTitle"] = "Gemini"
+            },
+            CancellationToken.None);
+
+        Assert.True(ok);
+        Assert.Equal(1, switcher.Calls);
+        Assert.Equal("activate", order[0]);
+        Assert.Equal("settle", order[1]);
+        Assert.Equal("switch", order[2]);
+    }
+
+    [Fact]
+    public async Task NonMinimizedBrowser_SkipsSettleDelay()
+    {
+        // 窗口本来就可见：不需要等待，避免每次点击都白等 80ms。
+        var switcher = new RecordingSwitcher(result: true);
+        var activator = new AppWindowActivator(
+            () => [new DesktopWindow(ChromeHwnd, "Gemini - Chrome", "chrome")],
+            _ => true,
+            _ => false,
+            switcher,
+            _ => { },
+            isMinimized: _ => false,
+            restoreSettleDelay: TimeSpan.FromMilliseconds(80));
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var ok = await activator.ActivateAsync(
+            new Dictionary<string, string>
+            {
+                ["appHint"] = "chrome",
+                ["tabTitle"] = "Gemini"
+            },
+            CancellationToken.None);
+        sw.Stop();
+
+        Assert.True(ok);
+        Assert.Equal(1, switcher.Calls);
+        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(70), "非最小化不应有额外等待: " + sw.Elapsed);
+    }
+
+    [Fact]
+    public void DefaultRestoreSettleDelay_IsEightyMilliseconds()
+    {
+        Assert.Equal(TimeSpan.FromMilliseconds(80), AppWindowActivator.DefaultRestoreSettleDelay);
+    }
+
+    private sealed class RecordingSwitcherWrapper : IBrowserTabSwitcher
+    {
+        private readonly RecordingSwitcher _inner;
+        private readonly Action<string> _onSettle;
+
+        public RecordingSwitcherWrapper(RecordingSwitcher inner, Action<string> onSettle)
+        {
+            _inner = inner;
+            _onSettle = onSettle;
+        }
+
+        public Task<bool> TrySwitchTabAsync(
+            IntPtr browserHwnd,
+            BrowserTabHint hint,
+            TimeSpan timeout,
+            CancellationToken ct)
+        {
+            _onSettle("switch");
+            return _inner.TrySwitchTabAsync(browserHwnd, hint, timeout, ct);
+        }
+    }
+
     private sealed class RecordingSwitcher : IBrowserTabSwitcher
     {
         private readonly bool _result;

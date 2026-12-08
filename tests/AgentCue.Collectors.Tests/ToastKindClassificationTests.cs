@@ -152,6 +152,42 @@ public class ToastKindClassificationTests
         Assert.Equal(AgentTaskKind.Completed, result.Toast!.Kind);
     }
 
+    [Theory]
+    [InlineData("需要输入")]
+    [InlineData("需要你输入")]
+    [InlineData("需要更多信息")]
+    [InlineData("等待输入")]
+    [InlineData("等待你的输入")]
+    [InlineData("需要你的选择")]
+    [InlineData("等待你的选择")]
+    [InlineData("请求权限")]
+    [InlineData("请求访问")]
+    [InlineData("允许执行")]
+    [InlineData("允许运行")]
+    [InlineData("授权访问")]
+    public void ChineseApprovalPhrases_AreActionRequired(string phrase)
+    {
+        // 运行期实测漏拦截：Cursor 弹出「需要输入 • ...」时，
+        // 因为关键字表只有英文 needs input，被判为 completed 后
+        // 又被 cursor:ok 的完成类去重吞掉，用户永远看不到这条提醒。
+        var xml = Toast($"<text>Cursor</text><text>{phrase}</text>");
+        var result = Parser().Parse("Anysphere.Cursor", xml);
+
+        Assert.Equal(ToastMatchKind.Accepted, result.Kind);
+        Assert.Equal(AgentTaskKind.ActionRequired, result.Toast!.Kind);
+    }
+
+    [Fact]
+    public void RealWorldCursorNeedsInputTitle_IsActionRequired()
+    {
+        // 逐字复现运行期日志里的那条通知标题。
+        var xml = Toast("<text>需要输入 • 同一个任务（同 workspace + 同 session）</text><text>Cursor</text>");
+        var result = Parser().Parse("Anysphere.Cursor", xml);
+
+        Assert.Equal(ToastMatchKind.Accepted, result.Kind);
+        Assert.Equal(AgentTaskKind.ActionRequired, result.Toast!.Kind);
+    }
+
     private static string Toast(string inner)
     {
         return "<toast><visual><binding template=\"ToastGeneric\">" + inner + "</binding></visual></toast>";

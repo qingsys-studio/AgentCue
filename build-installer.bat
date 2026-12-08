@@ -190,6 +190,12 @@ if not exist "%SETUP_FILE%" (
 rem 编译成功：删除 app\ 暂存目录，让输出目录只剩一个安装包。
 call :cleanup_stage
 
+rem 把这次用的版本号回写到 csproj。
+rem 这一步很关键：脚本构建时是用 -p:Version 临时覆盖的，源文件里的
+rem Version 节点不会自动改变。若不回写，下次在 IDE 或文件里看到的
+rem 永远是那个写死的旧值，容易误以为版本号没生效。
+call :sync_version_to_csproj
+
 for %%F in ("%SETUP_FILE%") do set "SETUP_SIZE=%%~zF"
 set /a SETUP_MB=!SETUP_SIZE! / 1048576
 
@@ -372,6 +378,18 @@ if !_N1C! NEQ !_N2C! (
 if !_N1D! NEQ !_N2D! (
     if !_N1D! GTR !_N2D! (set "CMP_RESULT=1") else (set "CMP_RESULT=-1")
 )
+exit /b 0
+
+:sync_version_to_csproj
+rem 把本次构建的版本号写回 csproj 的 Version 三个节点。
+rem 构建时用的是命令行参数临时覆盖，源文件本身不会变，所以必须显式回写；
+rem 否则下次打开项目看到的仍是写死的旧值，容易误判成版本号没生效。
+rem csproj 原本是 UTF-8 带 BOM，这里用 UTF8Encoding(true) 原样保留。
+rem 本段注释不含重定向与管道符号，避免 cmd 提前解析。
+set "CSPROJ=%~dp0src\AgentCue.App\AgentCue.App.csproj"
+if not exist "!CSPROJ!" exit /b 0
+
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='!CSPROJ!'; $v='!APP_VERSION!'; $vi='!VERSION_INFO!'; $c=[IO.File]::ReadAllText($p); $o=$c; $c=[Regex]::Replace($c,'<Version>[\s\S]*?</Version>','<Version>'+$v+'</Version>'); $c=[Regex]::Replace($c,'<AssemblyVersion>[\s\S]*?</AssemblyVersion>','<AssemblyVersion>'+$vi+'</AssemblyVersion>'); $c=[Regex]::Replace($c,'<FileVersion>[\s\S]*?</FileVersion>','<FileVersion>'+$vi+'</FileVersion>'); if ($c -ne $o) { [IO.File]::WriteAllText($p,$c,(New-Object Text.UTF8Encoding($true))); Write-Host ('      已同步 csproj 版本号: ' + $v) } else { Write-Host '      csproj 版本号已是当前值' }" 2>nul
 exit /b 0
 
 :find_iscc

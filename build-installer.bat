@@ -6,15 +6,16 @@ cd /d "%~dp0"
 rem ===========================================================================
 rem  build-installer.bat —— 一键构建 AgentCue 安装包（唯一构建入口）
 rem
-rem  产物：dist-installer\AgentCue-Setup-<版本>.exe
+rem  产物：dist-installer\AgentCue-Setup-版本.exe
 rem        中间目录 dist-installer\app\ 会在编译成功后自动删除，
 rem        最终只留下一个可直接分发的安装包。
 rem
 rem  流程：
-rem    1. 询问版本号（直接回车 = 默认 0.0.1）
-rem    2. 自包含发布到临时暂存目录
-rem    3. 探测 Inno Setup 编译器 ISCC.exe
-rem    4. 编译安装包，随后清理暂存目录
+rem    1. 自动识别上一版（安装包先于 git tag 先于 csproj），建议版本号 = 上一版 +1
+rem    2. 询问版本号（直接回车 = 建议值）
+rem    3. 自包含发布到临时暂存目录
+rem    4. 探测 Inno Setup 编译器 ISCC.exe
+rem    5. 编译安装包，随后清理暂存目录
 rem
 rem  退出码：
 rem    0 = 安装包构建成功
@@ -23,12 +24,21 @@ rem    2 = 未检测到 Inno Setup（暂存目录已清理）
 rem    3 = ISCC 编译失败
 rem ===========================================================================
 
-rem --- 默认版本号（与 src\AgentCue.App\AgentCue.App.csproj 保持一致）----------
-set "DEFAULT_VERSION=0.0.1"
-
+rem --- 0. 自动识别上一版并 +1 ------------------------------------------------
+rem 注意：OUT_DIR 必须在探测之前定义，:detect_from_setup_exe 依赖它定位历史安装包。
 set "STAGE_DIR=%~dp0dist-installer\app"
 set "OUT_DIR=%~dp0dist-installer"
 set "ISS_FILE=%~dp0installer\AgentCue.iss"
+
+call :detect_prev_version
+
+if defined PREV_VERSION (
+    call :bump_version "!PREV_VERSION!"
+    set "SUGGESTED_VERSION=!BUMPED_VERSION!"
+) else (
+    rem 从未出过包：从零开始。
+    set "SUGGESTED_VERSION=0.0.1"
+)
 
 echo.
 echo ============================================================
@@ -37,13 +47,19 @@ echo ============================================================
 echo.
 
 rem --- 1. 询问版本号 ---------------------------------------------------------
-echo 请输入版本号（纯数字 3 段或 4 段，例如 0.0.1 或 1.2.3.4）。
-echo 直接按回车使用默认值：%DEFAULT_VERSION%
+if defined PREV_VERSION (
+    echo 检测到上一个版本：!PREV_VERSION!
+) else (
+    echo 未检测到历史版本（首次构建）
+)
+echo 建议版本号：!SUGGESTED_VERSION!
+echo.
+echo 直接按回车使用建议值，或输入其它版本号（纯数字 3 段或 4 段）。
 echo.
 set "APP_VERSION="
-set /p "APP_VERSION=版本号: "
+set /p "APP_VERSION=版本号 [默认 !SUGGESTED_VERSION!]: "
 
-if not defined APP_VERSION set "APP_VERSION=%DEFAULT_VERSION%"
+if not defined APP_VERSION set "APP_VERSION=!SUGGESTED_VERSION!"
 rem 去掉用户可能误粘的空格。
 for /f "tokens=* delims= " %%A in ("!APP_VERSION!") do set "APP_VERSION=%%A"
 set "APP_VERSION=!APP_VERSION: =!"
@@ -215,6 +231,148 @@ exit /b 2
 rem ===========================================================================
 rem  子过程
 rem ===========================================================================
+
+:detect_prev_version
+rem 探测"上一个版本号"。优先级：
+rem   1) dist-installer 目录下的 AgentCue-Setup-版本.exe，最贴近实际发布物
+rem   2) git tag v版本，历史发布记录
+rem   3) csproj 的 Version 节点，源码里声明的版本
+rem 结果写入 PREV_VERSION；一个都没找到时保持未定义。
+rem
+rem 刻意不用 for /f 解析 exe 文件名：文件名里的 "." 会被当成分隔符，
+rem 拆成 0 0 1 三段，拼回去既麻烦又容易错。
+set "PREV_VERSION="
+set "PREV_SOURCE="
+
+call :detect_from_setup_exe
+if defined PREV_VERSION exit /b 0
+
+call :detect_from_git_tag
+if defined PREV_VERSION exit /b 0
+
+call :detect_from_csproj
+exit /b 0
+
+:detect_from_setup_exe
+rem 遍历已产出的安装包，取版本号最大的那个（不依赖文件时间顺序）。
+if not exist "%OUT_DIR%\AgentCue-Setup-*.exe" exit /b 0
+for %%F in ("%OUT_DIR%\AgentCue-Setup-*.exe") do (
+    set "NAME=%%~nF"
+    set "VER=!NAME:AgentCue-Setup-=!"
+    rem 只接受纯数字 3/4 段，挡掉 1.2.3-beta 这类历史命名。
+    set "VALID="
+    echo(!VER!|findstr /R /C:"^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" /C:"^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" >nul
+    if not errorlevel 1 set "VALID=1"
+    if defined VALID (
+        if not defined PREV_VERSION (
+            set "PREV_VERSION=!VER!"
+        ) else (
+            call :compare_version "!VER!" "!PREV_VERSION!"
+            if !CMP_RESULT! GTR 0 set "PREV_VERSION=!VER!"
+        )
+    )
+)
+if defined PREV_VERSION set "PREV_SOURCE=安装包"
+exit /b 0
+
+:detect_from_git_tag
+where git >nul 2>&1
+if errorlevel 1 exit /b 0
+for /f "delims=" %%T in ('git tag -l "v*" 2^>nul') do (
+    set "VER=%%T"
+    set "VER=!VER:v=!"
+    set "VALID="
+    echo(!VER!|findstr /R /C:"^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" /C:"^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" >nul
+    if not errorlevel 1 set "VALID=1"
+    if defined VALID (
+        if not defined PREV_VERSION (
+            set "PREV_VERSION=!VER!"
+        ) else (
+            call :compare_version "!VER!" "!PREV_VERSION!"
+            if !CMP_RESULT! GTR 0 set "PREV_VERSION=!VER!"
+        )
+    )
+)
+if defined PREV_VERSION set "PREV_SOURCE=git tag"
+exit /b 0
+
+:detect_from_csproj
+rem 从 csproj 的 Version 节点读取；找不到就放弃。
+set "CSPROJ=%~dp0src\AgentCue.App\AgentCue.App.csproj"
+if not exist "%CSPROJ%" exit /b 0
+for /f "tokens=2 delims=<>" %%V in ('findstr /R /C:"<Version>[0-9]" "%CSPROJ%" 2^>nul') do (
+    set "VER=%%V"
+    echo(!VER!|findstr /R /C:"^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" /C:"^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" >nul
+    if not errorlevel 1 (
+        if not defined PREV_VERSION (
+            set "PREV_VERSION=!VER!"
+            set "PREV_SOURCE=csproj"
+        )
+    )
+)
+exit /b 0
+
+:bump_version
+rem 把 "1.2.3" 自增成 "1.2.4"；四段式则自增最后一段（1.2.3.4 -^> 1.2.3.5）。
+rem 结果写入 BUMPED_VERSION。
+rem for 的循环变量必须用字母（如 A/B/C），不能用数字：
+rem 数字形式会被 cmd 当成批处理的位置参数，行为不可靠。
+set "BUMPED_VERSION=0.0.1"
+set "_A="
+set "_B="
+set "_C="
+set "_D="
+for /f "tokens=1,2,3,4 delims=." %%A in ("%~1") do (
+    set "_A=%%A"
+    set "_B=%%B"
+    set "_C=%%C"
+    set "_D=%%D"
+)
+if not defined _A exit /b 0
+if not defined _B exit /b 0
+if not defined _C exit /b 0
+if defined _D (
+    set /a _D+=1
+    set "BUMPED_VERSION=!_A!.!_B!.!_C!.!_D!"
+) else (
+    set /a _C+=1
+    set "BUMPED_VERSION=!_A!.!_B!.!_C!"
+)
+exit /b 0
+
+:compare_version
+rem 比较两个版本号大小，结果写入 CMP_RESULT：1=第一个大，0=相等，-1=第一个小。
+set "CMP_RESULT=0"
+set "_P1A=" & set "_P1B=" & set "_P1C=" & set "_P1D="
+set "_P2A=" & set "_P2B=" & set "_P2C=" & set "_P2D="
+for /f "tokens=1,2,3,4 delims=." %%A in ("%~1") do (
+    set "_P1A=%%A" & set "_P1B=%%B" & set "_P1C=%%C" & set "_P1D=%%D"
+)
+for /f "tokens=1,2,3,4 delims=." %%A in ("%~2") do (
+    set "_P2A=%%A" & set "_P2B=%%B" & set "_P2C=%%C" & set "_P2D=%%D"
+)
+if not defined _P1D set "_P1D=0"
+if not defined _P2D set "_P2D=0"
+set /a _N1A=_P1A+0 & set /a _N2A=_P2A+0
+set /a _N1B=_P1B+0 & set /a _N2B=_P2B+0
+set /a _N1C=_P1C+0 & set /a _N2C=_P2C+0
+set /a _N1D=_P1D+0 & set /a _N2D=_P2D+0
+if !_N1A! NEQ !_N2A! (
+    if !_N1A! GTR !_N2A! (set "CMP_RESULT=1") else (set "CMP_RESULT=-1")
+    exit /b 0
+)
+if !_N1B! NEQ !_N2B! (
+    if !_N1B! GTR !_N2B! (set "CMP_RESULT=1") else (set "CMP_RESULT=-1")
+    exit /b 0
+)
+if !_N1C! NEQ !_N2C! (
+    if !_N1C! GTR !_N2C! (set "CMP_RESULT=1") else (set "CMP_RESULT=-1")
+    exit /b 0
+)
+if !_N1D! NEQ !_N2D! (
+    if !_N1D! GTR !_N2D! (set "CMP_RESULT=1") else (set "CMP_RESULT=-1")
+)
+exit /b 0
 
 :find_iscc
 rem 1) 显式环境变量优先（允许用户自定义任意安装位置）

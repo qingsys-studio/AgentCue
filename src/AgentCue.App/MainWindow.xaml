@@ -27,6 +27,8 @@
         <conv:TaskStateLabelConverter x:Key="TaskStateLabel"/>
         <conv:CardSubtitleConverter x:Key="CardSubtitle"/>
         <conv:CardAccentBrushConverter x:Key="CardAccent"/>
+        <conv:SourceBadgeTextConverter x:Key="SourceBadgeText"/>
+        <conv:SourceBadgeBrushConverter x:Key="SourceBadgeBrush"/>
         <conv:BoolVisibilityConverter x:Key="BoolVisibility"/>
         <conv:StatusBrushConverter x:Key="StatusBrush"/>
 
@@ -34,54 +36,83 @@
         <SineEase x:Key="PillSineEase" EasingMode="EaseInOut"/>
 
         <!--
-            收起态胶囊三层联动呼吸。定义在 Window.Resources 里，由 MainWindow.xaml.cs
-            通过 storyboard.Begin(this, true) 启动——这样 TargetName 解析的是整个 Window 的
-            namescope，不会踩 Style.Triggers 的 namescope 隔离陷阱。
-            数值全部来自 IslandPillAnimationSpec，由单元测试守护。
+            收起态胶囊三态呼吸。定义在 Window.Resources 里，由 MainWindow.xaml.cs
+            按 CollapsedVisualState 选择其中一段并 Begin。
+            AutoReverse 的 Duration 是半周期，完整周期分别为 1.4s / 1.8s / 2.4s。
         -->
-        <Storyboard x:Key="PillBreatheStoryboard">
-            <!-- ① 外框发光呼吸：BlurRadius 8→22、Opacity 0.35→0.95 -->
-            <DoubleAnimation Storyboard.TargetName="PillChromeGlow"
-                             Storyboard.TargetProperty="BlurRadius"
-                             From="8" To="22"
-                             Duration="0:0:0.75" AutoReverse="True"
+        <Storyboard x:Key="PillBreatheActionRequired">
+            <DoubleAnimation Storyboard.TargetName="PillChromeGlow" Storyboard.TargetProperty="BlurRadius"
+                             From="8" To="22" Duration="0:0:0.7" AutoReverse="True"
                              EasingFunction="{StaticResource PillSineEase}"/>
-            <DoubleAnimation Storyboard.TargetName="PillChromeGlow"
-                             Storyboard.TargetProperty="Opacity"
-                             From="0.35" To="0.95"
-                             Duration="0:0:0.75" AutoReverse="True"
+            <DoubleAnimation Storyboard.TargetName="PillChromeGlow" Storyboard.TargetProperty="Opacity"
+                             From="0.40" To="0.95" Duration="0:0:0.7" AutoReverse="True"
                              EasingFunction="{StaticResource PillSineEase}"/>
-            <!-- ② 状态光点脉冲：Scale 1.0→1.35 -->
-            <DoubleAnimation Storyboard.TargetName="PillDotScale"
-                             Storyboard.TargetProperty="ScaleX"
-                             From="1.0" To="1.35"
-                             Duration="0:0:0.75" AutoReverse="True"
+            <DoubleAnimation Storyboard.TargetName="PillDotScale" Storyboard.TargetProperty="ScaleX"
+                             From="1.0" To="1.35" Duration="0:0:0.7" AutoReverse="True"
                              EasingFunction="{StaticResource PillSineEase}"/>
-            <DoubleAnimation Storyboard.TargetName="PillDotScale"
-                             Storyboard.TargetProperty="ScaleY"
-                             From="1.0" To="1.35"
-                             Duration="0:0:0.75" AutoReverse="True"
+            <DoubleAnimation Storyboard.TargetName="PillDotScale" Storyboard.TargetProperty="ScaleY"
+                             From="1.0" To="1.35" Duration="0:0:0.7" AutoReverse="True"
                              EasingFunction="{StaticResource PillSineEase}"/>
-            <!-- ② 扩散光环：Scale 1.0→2.1，Opacity 0.85→0 -->
-            <DoubleAnimation Storyboard.TargetName="PillHaloScale"
-                             Storyboard.TargetProperty="ScaleX"
-                             From="1.0" To="2.1"
-                             Duration="0:0:1.5" RepeatBehavior="Forever"
+            <DoubleAnimation Storyboard.TargetName="PillHaloScale" Storyboard.TargetProperty="ScaleX"
+                             From="1.0" To="2.1" Duration="0:0:1.4" RepeatBehavior="Forever"
                              EasingFunction="{StaticResource PillSineEase}"/>
-            <DoubleAnimation Storyboard.TargetName="PillHaloScale"
-                             Storyboard.TargetProperty="ScaleY"
-                             From="1.0" To="2.1"
-                             Duration="0:0:1.5" RepeatBehavior="Forever"
+            <DoubleAnimation Storyboard.TargetName="PillHaloScale" Storyboard.TargetProperty="ScaleY"
+                             From="1.0" To="2.1" Duration="0:0:1.4" RepeatBehavior="Forever"
                              EasingFunction="{StaticResource PillSineEase}"/>
-            <DoubleAnimation Storyboard.TargetName="PillHalo"
-                             Storyboard.TargetProperty="Opacity"
-                             From="0.85" To="0"
-                             Duration="0:0:1.5" RepeatBehavior="Forever"/>
-            <!-- ③ 胶囊内底色呼吸光晕：Opacity 0.08→0.24 -->
-            <DoubleAnimation Storyboard.TargetName="PillInnerGlow"
-                             Storyboard.TargetProperty="Opacity"
-                             From="0.08" To="0.24"
-                             Duration="0:0:0.75" AutoReverse="True"
+            <DoubleAnimation Storyboard.TargetName="PillHalo" Storyboard.TargetProperty="Opacity"
+                             From="0.85" To="0" Duration="0:0:1.4" RepeatBehavior="Forever"/>
+            <DoubleAnimation Storyboard.TargetName="PillInnerGlow" Storyboard.TargetProperty="Opacity"
+                             From="0.10" To="0.26" Duration="0:0:0.7" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+        </Storyboard>
+        <Storyboard x:Key="PillBreatheCompleted">
+            <DoubleAnimation Storyboard.TargetName="PillChromeGlow" Storyboard.TargetProperty="BlurRadius"
+                             From="6" To="18" Duration="0:0:0.9" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillChromeGlow" Storyboard.TargetProperty="Opacity"
+                             From="0.35" To="0.85" Duration="0:0:0.9" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillDotScale" Storyboard.TargetProperty="ScaleX"
+                             From="1.0" To="1.15" Duration="0:0:0.9" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillDotScale" Storyboard.TargetProperty="ScaleY"
+                             From="1.0" To="1.15" Duration="0:0:0.9" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillHaloScale" Storyboard.TargetProperty="ScaleX"
+                             From="1.0" To="1.45" Duration="0:0:1.8" RepeatBehavior="Forever"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillHaloScale" Storyboard.TargetProperty="ScaleY"
+                             From="1.0" To="1.45" Duration="0:0:1.8" RepeatBehavior="Forever"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillHalo" Storyboard.TargetProperty="Opacity"
+                             From="0.40" To="0" Duration="0:0:1.8" RepeatBehavior="Forever"/>
+            <DoubleAnimation Storyboard.TargetName="PillInnerGlow" Storyboard.TargetProperty="Opacity"
+                             From="0.08" To="0.20" Duration="0:0:0.9" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+        </Storyboard>
+        <Storyboard x:Key="PillBreatheRunning">
+            <DoubleAnimation Storyboard.TargetName="PillChromeGlow" Storyboard.TargetProperty="BlurRadius"
+                             From="4" To="11" Duration="0:0:1.2" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillChromeGlow" Storyboard.TargetProperty="Opacity"
+                             From="0.20" To="0.48" Duration="0:0:1.2" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillDotScale" Storyboard.TargetProperty="ScaleX"
+                             From="1.0" To="1.06" Duration="0:0:1.2" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillDotScale" Storyboard.TargetProperty="ScaleY"
+                             From="1.0" To="1.06" Duration="0:0:1.2" AutoReverse="True"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillHaloScale" Storyboard.TargetProperty="ScaleX"
+                             From="1.0" To="1.2" Duration="0:0:2.4" RepeatBehavior="Forever"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillHaloScale" Storyboard.TargetProperty="ScaleY"
+                             From="1.0" To="1.2" Duration="0:0:2.4" RepeatBehavior="Forever"
+                             EasingFunction="{StaticResource PillSineEase}"/>
+            <DoubleAnimation Storyboard.TargetName="PillHalo" Storyboard.TargetProperty="Opacity"
+                             From="0.18" To="0" Duration="0:0:2.4" RepeatBehavior="Forever"/>
+            <DoubleAnimation Storyboard.TargetName="PillInnerGlow" Storyboard.TargetProperty="Opacity"
+                             From="0.04" To="0.12" Duration="0:0:1.2" AutoReverse="True"
                              EasingFunction="{StaticResource PillSineEase}"/>
         </Storyboard>
 
@@ -225,13 +256,11 @@
         </Grid>
 
         <!--
-            收起态挂顶胶囊：三层联动呼吸（仅在 IsPillActive 为真时运行）。
-              1) 外框发光呼吸：边框取状态主色，DropShadowEffect 的 BlurRadius 8→22、
-                 Opacity 0.35→0.95，1.5s SineEase 往复；
-              2) 状态光点脉冲 + 扩散光环：光点 Scale 1.0→1.35，
-                 外层同色环 Scale 1.0→2.1、Opacity 0.85→0；
-              3) 胶囊内底色呼吸光晕：状态色微光层 Opacity 0.08→0.24。
-            空闲态（PendingCount == 0）不启动任何动画，保持克制静默。
+            收起态挂顶胶囊：按三态选择呼吸强度（仅在 IsPillActive 为真时运行）。
+              ActionRequired：边框 #FF9F1C，Blur 8→22、Opacity 0.40→0.95，1.4s；
+              Completed：边框 #00F5D4，Blur 6→18、Opacity 0.35→0.85，1.8s；
+              Running：边框 #38BDF8，2.4s 微呼吸，文案展示运行中数量。
+            空闲态不启动任何动画。
         -->
         <Grid x:Name="PillHost" Width="280" Height="34" Cursor="Hand"
               MouseLeftButtonUp="OnPillClicked"
@@ -296,7 +325,7 @@
                                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Grid>
 
-                        <TextBlock Grid.Column="1" Text="{Binding LatestTitle}" Foreground="#FFF5F8FC" FontSize="12.5"
+                        <TextBlock Grid.Column="1" Text="{Binding PillCaption}" Foreground="#FFF5F8FC" FontSize="12.5"
                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                         <TextBlock Grid.Column="2" Text="{Binding LatestChannelLabel}" Margin="8,0,12,0" FontSize="11"
                                    FontWeight="SemiBold" VerticalAlignment="Center"
@@ -338,13 +367,18 @@
                                                 <ColumnDefinition Width="4"/>
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
-                                            <!-- 强调色指示条：待确认=琥珀，其余沿用来源色，余光即可分辨"完成"与"等你选"。 -->
-                                            <Border Grid.Column="0" Width="4" CornerRadius="2" Margin="0,2,8,2"
+                                            <!-- 3px 指示条：#FF9F1C / #00F5D4 / #38BDF8。 -->
+                                            <Border Grid.Column="0" Width="3" CornerRadius="2" Margin="0,2,8,2"
                                                     Background="{Binding Converter={StaticResource CardAccent}}"/>
                                             <StackPanel Grid.Column="1">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
                                                                Foreground="#FFF7F9FC" TextTrimming="CharacterEllipsis"/>
+                                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
                                                     <!-- 待确认角标：仅 action-required 卡片显示。高对比度琥珀底 + 亮橙文字。 -->
                                                     <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="4"
                                                             VerticalAlignment="Center" Background="#4DFF9F1C"
@@ -353,11 +387,24 @@
                                                         <TextBlock Text="{Binding DataContext.ActionRequiredBadge, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                    FontSize="9.5" FontWeight="SemiBold" Foreground="#FFFFD166"/>
                                                     </Border>
-                                                </StackPanel>
+                                                    <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="4"
+                                                            VerticalAlignment="Center" Background="#4D38BDF8"
+                                                            BorderBrush="#FF38BDF8" BorderThickness="1"
+                                                            Visibility="{Binding IsRunning, Converter={StaticResource BoolVisibility}}">
+                                                        <TextBlock Text="{Binding DataContext.RunningBadge, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                   FontSize="9.5" FontWeight="SemiBold" Foreground="#FF7DD3FC"/>
+                                                    </Border>
+                                                    </StackPanel>
+                                                </Grid>
                                                 <TextBlock Text="{Binding Converter={StaticResource CardSubtitle}}"
                                                            FontSize="11" Foreground="#FFB7C0CE"
                                                            Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
-                                                <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                                                <Grid Margin="0,3,0,0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" Orientation="Horizontal">
                                                     <TextBlock Text="{Binding Converter={StaticResource TaskStateLabel}}"
                                                                FontSize="10.5" Margin="0,0,8,0">
                                                         <TextBlock.Style>
@@ -365,7 +412,10 @@
                                                                 <Setter Property="Foreground" Value="#FF9AA6B8"/>
                                                                 <Style.Triggers>
                                                                     <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Running}">
-                                                                        <Setter Property="Foreground" Value="#FF7CFFB2"/>
+                                                                        <Setter Property="Foreground" Value="#FF38BDF8"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                                                        <Setter Property="Foreground" Value="#FF38BDF8"/>
                                                                     </DataTrigger>
                                                                     <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Failed}">
                                                                         <Setter Property="Foreground" Value="#FFFF8D7A"/>
@@ -384,6 +434,15 @@
                                                     <TextBlock Text="{Binding Timestamp, Converter={StaticResource Timestamp}}"
                                                                FontSize="10.5" Foreground="#FF8E99AB"/>
                                                 </StackPanel>
+                                                    <Border Grid.Column="1" Margin="8,0,0,0" Padding="6,1" CornerRadius="8"
+                                                            VerticalAlignment="Center" BorderThickness="1"
+                                                            Background="{Binding Converter={StaticResource SourceBadgeBrush}}"
+                                                            BorderBrush="{Binding Converter={StaticResource SourceBadgeBrush}, ConverterParameter=stroke}">
+                                                        <TextBlock Text="{Binding Converter={StaticResource SourceBadgeText}}"
+                                                                   FontSize="9.5" FontWeight="SemiBold"
+                                                                   Foreground="{Binding Converter={StaticResource SourceBadgeBrush}, ConverterParameter=foreground}"/>
+                                                    </Border>
+                                                </Grid>
                                             </StackPanel>
                                         </Grid>
                                     </Button>

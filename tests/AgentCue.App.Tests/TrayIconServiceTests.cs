@@ -1,9 +1,11 @@
 using System.IO;
 using System.Threading;
+using System.Windows.Forms;
 using System.Windows.Threading;
 using AgentCue.App.Services;
 using AgentCue.App.ViewModels;
 using AgentCue.Core.Engine;
+using AgentCue.Core.Services;
 using AgentCue.Core.Storage;
 
 namespace AgentCue.App.Tests;
@@ -194,6 +196,79 @@ public class TrayIconServiceTests
                 TryDelete(root);
             }
         });
+    }
+
+    [Fact]
+    public void ExpiredTrial_DisablesIslandAndQuickStart_AndBlocksTheirClicks()
+    {
+        RunOnStaThread(() =>
+        {
+            var (engine, root) = CreateEngine();
+            try
+            {
+                var dispatcher = Dispatcher.CurrentDispatcher;
+                var localization = new LocalizationService("zh-CN", regionHint: () => "China Standard Time");
+                var viewModel = new IslandViewModel(engine, dispatcher, localization: localization);
+                var window = new MainWindow(viewModel);
+                var onboardingOpened = false;
+
+                using var tray = new TrayIconService(
+                    viewModel,
+                    window,
+                    () => { },
+                    localization: localization,
+                    dispatcher: dispatcher,
+                    showOnboarding: () => onboardingOpened = true);
+
+                tray.SetTrialStatus(TrialStatus.Expired, 0);
+
+                var menu = MenuOf(tray);
+                var toggle = Item(menu, "menu.toggle-island");
+                var quick = Item(menu, "menu.quick-start");
+                var feedback = Item(menu, "menu.feedback");
+                var environment = Item(menu, "menu.environment-check");
+                var exit = Item(menu, "menu.exit");
+
+                Assert.False(toggle.Enabled);
+                Assert.False(quick.Enabled);
+                Assert.True(feedback.Enabled);
+                Assert.True(environment.Enabled);
+                Assert.True(exit.Enabled);
+
+                toggle.Enabled = true;
+                quick.Enabled = true;
+                toggle.PerformClick();
+                quick.PerformClick();
+
+                Assert.False(window.IsVisible);
+                Assert.False(onboardingOpened);
+
+                tray.SetTrialStatus(TrialStatus.Active, 30);
+                Assert.True(Item(menu, "menu.toggle-island").Enabled);
+                Assert.True(Item(menu, "menu.quick-start").Enabled);
+            }
+            finally
+            {
+                TryDelete(root);
+            }
+        });
+    }
+
+    private static ContextMenuStrip MenuOf(TrayIconService tray)
+    {
+        var menuField = typeof(TrayIconService).GetField(
+            "_menu",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var menu = menuField?.GetValue(tray) as ContextMenuStrip;
+        Assert.NotNull(menu);
+        return menu;
+    }
+
+    private static ToolStripMenuItem Item(ContextMenuStrip menu, string tag)
+    {
+        var item = menu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(entry => string.Equals(entry.Tag as string, tag, StringComparison.Ordinal));
+        Assert.NotNull(item);
+        return item;
     }
 
     private static void TryDelete(string directory)

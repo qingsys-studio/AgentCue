@@ -58,6 +58,31 @@ public class EmitKindTests
     }
 
     [Fact]
+    public void Running_PassesThrough_AndDoesNotClaimCompleted()
+    {
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--route", "terminal", "--kind", "running"],
+            null,
+            emptyTerminal());
+
+        Assert.NotNull(payload);
+        Assert.Equal(AgentTaskKind.Running, payload!["Kind"]!.GetValue<string>());
+        Assert.Equal("Running", payload["State"]!.GetValue<string>());
+        var title = payload["Title"]!.GetValue<string>();
+        Assert.NotEqual("任务已完成", title);
+        Assert.NotEqual("等待确认", title);
+        Assert.Contains(title, new[] { "任务执行中", "Task Running" });
+    }
+
+    [Fact]
+    public void Running_SupportsEqualsSyntax()
+    {
+        var payload = EmitCommandHandler.BuildPayload([.. BaseArgs, "--kind=RUNNING"], null);
+
+        Assert.Equal(AgentTaskKind.Running, payload!["Kind"]!.GetValue<string>());
+    }
+
+    [Fact]
     public void MissingKind_DefaultsToCompleted()
     {
         var payload = EmitCommandHandler.BuildPayload(BaseArgs, null);
@@ -86,7 +111,7 @@ public class EmitKindTests
             ["--emit", "--source", "cursor", "--route", "workspace"],
             null);
 
-        Assert.Equal("任务已完成", payload!["Title"]!.GetValue<string>());
+        Assert.Contains(payload!["Title"]!.GetValue<string>(), new[] { "任务已完成", "Task completed" });
     }
 
     [Fact]

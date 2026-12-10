@@ -27,6 +27,15 @@ public sealed class AgentHookIntegrator
 
     public const string NotificationKey = "Notification";
 
+    /// <summary>用户提交提示时上报 running。官方事件名，无 matcher。</summary>
+    public const string UserPromptSubmitKey = "UserPromptSubmit";
+
+    /// <summary>停止失败时上报 action-required。官方事件名，无 matcher。</summary>
+    public const string StopFailureKey = "StopFailure";
+
+    /// <summary>Cursor 扁平钩子：提交提示前上报 running。</summary>
+    public const string BeforeSubmitPromptKey = "beforeSubmitPrompt";
+
     /// <summary>官方命令型 hook 的 <c>type</c> 取值。</summary>
     public const string CommandHookType = "command";
 
@@ -112,6 +121,24 @@ public sealed class AgentHookIntegrator
         return BuildClaudeStopCommand() + " --kind " + AgentTaskKind.ActionRequired;
     }
 
+    /// <summary>Claude Code <c>UserPromptSubmit</c>：任务开始执行，上报 running。</summary>
+    public string BuildClaudeRunningCommand()
+    {
+        return BuildClaudeStopCommand() + " --kind " + AgentTaskKind.Running;
+    }
+
+    /// <summary>Claude Code <c>StopFailure</c>：停止失败，按待确认上报。</summary>
+    public string BuildClaudeStopFailureCommand()
+    {
+        return BuildClaudeStopCommand() + " --kind " + AgentTaskKind.ActionRequired;
+    }
+
+    /// <summary>Cursor <c>beforeSubmitPrompt</c>：提交前提示，上报 running，路由保持 workspace。</summary>
+    public string BuildCursorRunningCommand()
+    {
+        return BuildEmitCommand("cursor", "workspace", "Cursor") + " --kind " + AgentTaskKind.Running;
+    }
+
     public static string? TryReadCommand(JsonNode? node)
     {
         if (node is not JsonObject obj || obj["command"] is not JsonValue value)
@@ -153,8 +180,12 @@ public sealed class AgentHookIntegrator
             return false;
         }
 
-        var desired = BuildEmitCommand("cursor", "workspace", "Cursor");
-        return MergeStopHook(CursorHooksPath, desired, ensureVersion: true);
+        var stopCommand = BuildEmitCommand("cursor", "workspace", "Cursor");
+        return MergeFlatHooks(
+            CursorHooksPath,
+            ensureVersion: true,
+            (key: "stop", command: stopCommand),
+            (key: BeforeSubmitPromptKey, command: BuildCursorRunningCommand()));
     }
 
     private bool TryIntegrateClaudeCode()
@@ -173,7 +204,12 @@ public sealed class AgentHookIntegrator
         // 不是"任务完成"，而是"等你操作"，必须单独以 action-required 上报，
         // 否则用户在终端里干等到超时也不会收到任何提醒。
         var notificationCommand = BuildClaudeNotificationCommand();
-        return MergeClaudeHooks(ClaudeSettingsPath, stopCommand, notificationCommand);
+        return MergeClaudeHooks(
+            ClaudeSettingsPath,
+            stopCommand,
+            notificationCommand,
+            BuildClaudeRunningCommand(),
+            BuildClaudeStopFailureCommand());
     }
 
     /// <summary>
@@ -200,16 +236,15 @@ public sealed class AgentHookIntegrator
         }
     }
 
-    private bool MergeStopHook(string path, string desiredCommand, bool ensureVersion)
-    {
-        return MergeFlatStopHook(path, ensureVersion, desiredCommand);
-    }
-
     /// <summary>
     /// Cursor 的 <c>hooks.json</c> 使用扁平结构（数组元素直接是 <c>{ "command": ... }</c>），
     /// 这里保持原样不动；只有 Claude Code 走官方两层嵌套格式。
+    /// 一次写入维护 <c>stop</c> 与 <c>beforeSubmitPrompt</c>，内容不变时不落盘。
     /// </summary>
-    private bool MergeFlatStopHook(string path, bool ensureVersion, string desiredCommand)
+    private bool MergeFlatHooks(
+        string path,
+        bool ensureVersion,
+        params (string key, string command)[] entries)
     {
         if (!TryLoadRootObject(path, ensureVersion, out var root, out var existed))
         {
@@ -221,9 +256,15 @@ public sealed class AgentHookIntegrator
             return false;
         }
 
-        if (!MergeCommandArray(hooks, "stop", desiredCommand, matcher: null, path, out var changed))
+        var changed = false;
+        foreach (var (key, command) in entries)
         {
-            return false;
+            if (!MergeCommandArray(hooks, key, command, matcher: null, path, out var oneChanged))
+            {
+                return false;
+            }
+
+            changed |= oneChanged;
         }
 
         if (changed || !existed)
@@ -236,7 +277,8 @@ public sealed class AgentHookIntegrator
 
     /// <summary>
     /// Claude Code (<c>~/.claude/settings.json</c>) 的钩子托管：
-    /// 严格按官方两层嵌套格式维护 <c>hooks.Stop</c> 与 <c>hooks.Notification</c>。
+    /// 严格按官方两层嵌套格式维护 <c>hooks.Stop</c>、<c>hooks.Notification</c>、
+    /// <c>hooks.UserPromptSubmit</c> 与 <c>hooks.StopFailure</c>。
     /// <list type="bullet">
     ///   <item>旧版 AgentCue 写入的小写 <c>stop</c> 条目会被迁移清理（仅清 AgentCue 条目）。</item>
     ///   <item>旧版扁平条目（<c>{ "command": ... }</c> / <c>{ "matcher": ..., "command": ... }</c>）
@@ -244,7 +286,12 @@ public sealed class AgentHookIntegrator
     ///   <item>用户在同一数组或同一 matcher 组里配置的自有 hook 一律保留。</item>
     /// </list>
     /// </summary>
-    private bool MergeClaudeHooks(string path, string stopCommand, string notificationCommand)
+    private bool MergeClaudeHooks(
+        string path,
+        string stopCommand,
+        string notificationCommand,
+        string runningCommand,
+        string stopFailureCommand)
     {
         if (!TryLoadRootObject(path, ensureVersion: false, out var root, out var existed))
         {
@@ -274,7 +321,17 @@ public sealed class AgentHookIntegrator
             return false;
         }
 
-        changed |= stopChanged | notificationChanged;
+        if (!MergeClaudeEvent(hooks, UserPromptSubmitKey, runningCommand, matcher: null, path, out var runningChanged))
+        {
+            return false;
+        }
+
+        if (!MergeClaudeEvent(hooks, StopFailureKey, stopFailureCommand, matcher: null, path, out var failureChanged))
+        {
+            return false;
+        }
+
+        changed |= stopChanged | notificationChanged | runningChanged | failureChanged;
         if (changed || !existed)
         {
             WriteJson(path, root, existed);
@@ -762,7 +819,16 @@ public sealed class AgentHookIntegrator
         }
 
         var removedAny = false;
-        foreach (var key in new[] { "stop", "Stop", "Notification", "notification" })
+        foreach (var key in new[]
+                 {
+                     "stop",
+                     "Stop",
+                     "Notification",
+                     "notification",
+                     UserPromptSubmitKey,
+                     StopFailureKey,
+                     BeforeSubmitPromptKey
+                 })
         {
             if (hooks[key] is not JsonArray array)
             {
@@ -780,6 +846,7 @@ public sealed class AgentHookIntegrator
                 removedAny = true;
 
                 // 整条 / 分组已无 AgentCue 内容：移除该元素，避免残留空壳对象。
+                // 事件键本身保留为空数组，和既有卸载契约一致。
                 if (IsEntryEmpty(entry))
                 {
                     array.RemoveAt(i);

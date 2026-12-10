@@ -91,13 +91,35 @@ public class ClaudeNotificationHookTests
                       }
                     ]
                   }
+                ],
+                "UserPromptSubmit": [
+                  {
+                    "hooks": [
+                      {
+                        "type": "command",
+                        "command": "RUNNING"
+                      }
+                    ]
+                  }
+                ],
+                "StopFailure": [
+                  {
+                    "hooks": [
+                      {
+                        "type": "command",
+                        "command": "FAILURE"
+                      }
+                    ]
+                  }
                 ]
               }
             }
             """
             .Replace("COMMAND", JsonEscape("\"" + exe + "\" --emit --source claude --route terminal"))
             .Replace("MATCHER", Matcher)
-            .Replace("NOTIFY", JsonEscape("\"" + exe + "\" --emit --source claude --route terminal --kind action-required"));
+            .Replace("NOTIFY", JsonEscape("\"" + exe + "\" --emit --source claude --route terminal --kind action-required"))
+            .Replace("RUNNING", JsonEscape("\"" + exe + "\" --emit --source claude --route terminal --kind running"))
+            .Replace("FAILURE", JsonEscape("\"" + exe + "\" --emit --source claude --route terminal --kind action-required"));
 
         Assert.Equal(
             Normalize(expected),

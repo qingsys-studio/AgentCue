@@ -1,5 +1,6 @@
 using System.IO;
 using System.Net.Http;
+using System.Text;
 using AgentCue.App.Services;
 using AgentCue.Core.Config;
 using AgentCue.Core.Storage;
@@ -422,5 +423,35 @@ public class EmitCommandHandlerTests
             {
             }
         }
+    }
+
+    [Fact]
+    public void ReadUtf8_DecodesChinesePromptWithoutUsingAnsiCodePage()
+    {
+        var json = """{"prompt":"提交git代码","conversation_id":"94caa725-9117-4bed-a393-b06e2393900d"}""";
+        var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json);
+        using var stream = new MemoryStream(bytes);
+
+        var text = EmitCommandHandler.ReadUtf8(stream);
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "cursor", "--route", "workspace"],
+            text);
+
+        Assert.Contains("提交git代码", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("杩", text, StringComparison.Ordinal);
+        Assert.Equal("提交git代码", payload!["Title"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void HiddenConfigDirectory_RunningWithoutPrompt_UsesLocalizedTitle()
+    {
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--route", "terminal", "--kind", "running", "--workspace", @"C:\Users\demo\.claude"],
+            null);
+
+        Assert.NotNull(payload);
+        var title = payload!["Title"]!.GetValue<string>();
+        Assert.NotEqual(".claude", title);
+        Assert.Contains(title, new[] { "任务执行中", "Task Running" });
     }
 }

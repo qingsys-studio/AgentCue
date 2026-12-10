@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  只混淆不含 XAML 的三个核心程序集。
+  AgentCue.App.dll 不在列表中：WPF 的 XAML/BAML 按类型名反射绑定，符号重命名会拆掉界面。
+  KeepPublicApi 保住跨程序集公开接口；下面的 SkipType 再把 JSON DTO 的字段名钉死。
+-->
+<Obfuscator>
+  <Var name="InPath" value="__INPATH__" />
+  <Var name="OutPath" value="__OUTPATH__" />
+  <Var name="KeepPublicApi" value="true" />
+  <Var name="HidePrivateApi" value="true" />
+  <Var name="HideStrings" value="true" />
+  <!-- 编译器生成的状态机和显示类不能做字符串隐藏，否则 Equals / 接口实现会坏掉。 -->
+  <Var name="SkipGenerated" value="true" />
+  <Var name="RenameProperties" value="false" />
+  <Var name="RenameEvents" value="false" />
+  <Var name="RenameFields" value="true" />
+  <Var name="OptimizeMethods" value="true" />
+  <Var name="SuppressIldasm" value="true" />
+  <Var name="UseUnicodeNames" value="false" />
+  <Var name="ReuseNames" value="false" />
+  <Var name="RegenerateDebugInfo" value="false" />
+
+  <Module file="__INPATH__\AgentCue.Core.dll">
+    <SkipType name="AgentCue.Core.Config.RulesConfig" skipProperties="true" skipFields="true" skipMethods="true" skipEvents="true" skipStringHiding="true" />
+    <SkipType name="AgentCue.Core.Models.AgentTaskEvent" skipProperties="true" skipFields="true" skipMethods="true" skipEvents="true" skipStringHiding="true" />
+    <SkipType name="AgentCue.Core.Models.AgentTaskState" skipProperties="true" skipFields="true" skipMethods="true" skipEvents="true" />
+    <SkipType name="AgentCue.Core.Models.AgentTaskKind" skipProperties="true" skipFields="true" skipMethods="true" skipEvents="true" skipStringHiding="true" />
+    <SkipType name="AgentCue.Core.Services.UpdateManifest" skipProperties="true" skipFields="true" skipMethods="true" skipEvents="true" skipStringHiding="true" />
+    <SkipType name="AgentCue.Core.Services.TrialRecord" skipProperties="true" skipFields="true" skipMethods="true" skipEvents="true" skipStringHiding="true" />
+    <SkipType name="AgentCue.Core.Services.TrialStatus" skipProperties="true" skipFields="true" skipMethods="true" skipEvents="true" />
+    <SkipType name="AgentCue.Core.Services.TrialEvaluation" skipProperties="true" skipFields="true" skipMethods="true" skipEvents="true" />
+  </Module>
+  <Module file="__INPATH__\AgentCue.Routers.dll" />
+  <Module file="__INPATH__\AgentCue.Collectors.dll">
+    <!-- 记录类型的 Equals 重载会被收成同名方法，导致接口实现丢失。整型跳过。 -->
+    <SkipType name="AgentCue.Collectors.Notifications.SelfNotificationSuppressor/EntryKey" skipProperties="true" skipFields="true" skipMethods="true" skipEvents="true" />
+    <SkipType name="AgentCue.Collectors.Http.HttpHookCollector/HttpRequest" skipProperties="true" skipFields="true" skipMethods="true" skipEvents="true" />
+    <SkipType name="AgentCue.Collectors.Http.HttpHookCollector/HttpResponse" skipProperties="true" skipFields="true" skipMethods="true" skipEvents="true" />
+    <SkipType name="AgentCue.Collectors.Http.HttpHookCollector/IncomingEvent" skipProperties="true" skipFields="true" skipMethods="true" skipEvents="true" skipStringHiding="true" />
+  </Module>
+</Obfuscator>

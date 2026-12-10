@@ -1,79 +1,64 @@
 namespace AgentCue.App.Services;
 
 /// <summary>
-/// 收起态挂顶胶囊的三层联动呼吸动画参数。
-/// <para>
-/// 与 <see cref="IdleBarAnimationSpec"/> 同样只描述"数值契约"，不碰任何 WPF 类型，
-/// 便于跨项目单测。这样"发光呼吸幅度""光点脉冲倍数""光晕透明度区间"
-/// 这些视觉契约被后续重构悄悄改坏时能被测试抓到。
-/// </para>
-/// <para>
-/// 三层含义：
-/// <list type="number">
-///   <item>外框发光呼吸：<c>DropShadowEffect</c> 的 BlurRadius 与 Opacity；</item>
-///   <item>状态光点脉冲 + 扩散光环：ScaleTransform 与光环淡出；</item>
-///   <item>胶囊内底色呼吸光晕：微光层 Opacity。</item>
-/// </list>
-/// </para>
+/// 收起态挂顶胶囊的三态呼吸动画参数。
+/// 数值与 <c>MainWindow.xaml</c> 里的三段 Storyboard 一一对应，由单元测试锁死。
 /// </summary>
 public static class IslandPillAnimationSpec
 {
-    /// <summary>① 外框发光的最弱模糊半径。</summary>
-    public const double GlowBlurMin = 8;
-
-    /// <summary>① 外框发光的最强模糊半径。</summary>
-    public const double GlowBlurMax = 22;
-
-    /// <summary>① 外框发光的最弱不透明度。</summary>
-    public const double GlowOpacityMin = 0.35;
-
-    /// <summary>① 外框发光的最强不透明度。</summary>
-    public const double GlowOpacityMax = 0.95;
-
-    /// <summary>② 状态光点的最小脉冲倍数（静止值）。</summary>
-    public const double DotScaleMin = 1.0;
-
-    /// <summary>② 状态光点的最大脉冲倍数。</summary>
-    public const double DotScaleMax = 1.35;
-
-    /// <summary>② 扩散光环的起始倍数。</summary>
-    public const double HaloScaleMin = 1.0;
-
-    /// <summary>② 扩散光环的终止倍数（放大后淡出）。</summary>
-    public const double HaloScaleMax = 2.1;
-
-    /// <summary>② 扩散光环的起始不透明度。</summary>
-    public const double HaloOpacityMin = 0;
-
-    /// <summary>② 扩散光环的初始不透明度（随后淡出到 <see cref="HaloOpacityMin"/>）。</summary>
-    public const double HaloOpacityMax = 0.85;
-
-    /// <summary>③ 内底色光晕的最弱不透明度。</summary>
-    public const double InnerGlowOpacityMin = 0.08;
-
-    /// <summary>③ 内底色光晕的最强不透明度。</summary>
-    public const double InnerGlowOpacityMax = 0.24;
-
-    /// <summary>
-    /// ①③ 呼吸单程时长（秒）。往复一次为两倍 = 1.5s，即需求的 1.5s 呼吸周期。
-    /// </summary>
-    public const double BreathHalfCycleSeconds = 0.75;
-
-    /// <summary>完整呼吸周期（秒）：往复一次 1.5s。</summary>
-    public static double BreathFullCycleSeconds => BreathHalfCycleSeconds * 2;
-
-    /// <summary>② 扩散光环单次扩散时长（秒）。</summary>
-    public const double HaloDurationSeconds = 1.5;
-
-    /// <summary>待确认态主色（高饱和警示琥珀橙）。</summary>
     public const string ActionRequiredMainColor = "#FF9F1C";
-
-    /// <summary>待确认态核心亮色。</summary>
     public const string ActionRequiredCoreColor = "#FFD166";
-
-    /// <summary>完成态主色（高亮度电光青）。</summary>
     public const string CompletedMainColor = "#00F5D4";
-
-    /// <summary>完成态发光色。</summary>
     public const string CompletedGlowColor = "#00C2FF";
+    public const string RunningMainColor = "#38BDF8";
+    public const string RunningSoftColor = "#7DD3FC";
+
+    public const string ActionRequiredStoryboardKey = "PillBreatheActionRequired";
+    public const string CompletedStoryboardKey = "PillBreatheCompleted";
+    public const string RunningStoryboardKey = "PillBreatheRunning";
+
+    // ---- ActionRequired：1.4s，强呼吸 ----
+    public const double ActionRequiredBlurMin = 8;
+    public const double ActionRequiredBlurMax = 22;
+    public const double ActionRequiredGlowOpacityMin = 0.40;
+    public const double ActionRequiredGlowOpacityMax = 0.95;
+    public const double ActionRequiredCycleSeconds = 1.4;
+    public const double ActionRequiredDotScaleMin = 1.0;
+    public const double ActionRequiredDotScaleMax = 1.35;
+    public const double ActionRequiredHaloScaleMin = 1.0;
+    public const double ActionRequiredHaloScaleMax = 2.1;
+    public const double ActionRequiredHaloOpacityMax = 0.85;
+    public const double ActionRequiredHaloOpacityMin = 0;
+    public const double ActionRequiredInnerOpacityMin = 0.10;
+    public const double ActionRequiredInnerOpacityMax = 0.26;
+
+    // ---- Completed：1.8s，中等呼吸 + 轻微光点脉冲 ----
+    public const double CompletedBlurMin = 6;
+    public const double CompletedBlurMax = 18;
+    public const double CompletedGlowOpacityMin = 0.35;
+    public const double CompletedGlowOpacityMax = 0.85;
+    public const double CompletedCycleSeconds = 1.8;
+    public const double CompletedDotScaleMin = 1.0;
+    public const double CompletedDotScaleMax = 1.15;
+    public const double CompletedHaloScaleMin = 1.0;
+    public const double CompletedHaloScaleMax = 1.45;
+    public const double CompletedHaloOpacityMax = 0.40;
+    public const double CompletedHaloOpacityMin = 0;
+    public const double CompletedInnerOpacityMin = 0.08;
+    public const double CompletedInnerOpacityMax = 0.20;
+
+    // ---- Running：2.4s，克制微呼吸，无强闪烁 ----
+    public const double RunningBlurMin = 4;
+    public const double RunningBlurMax = 11;
+    public const double RunningGlowOpacityMin = 0.20;
+    public const double RunningGlowOpacityMax = 0.48;
+    public const double RunningCycleSeconds = 2.4;
+    public const double RunningDotScaleMin = 1.0;
+    public const double RunningDotScaleMax = 1.06;
+    public const double RunningHaloScaleMin = 1.0;
+    public const double RunningHaloScaleMax = 1.2;
+    public const double RunningHaloOpacityMax = 0.18;
+    public const double RunningHaloOpacityMin = 0;
+    public const double RunningInnerOpacityMin = 0.04;
+    public const double RunningInnerOpacityMax = 0.12;
 }

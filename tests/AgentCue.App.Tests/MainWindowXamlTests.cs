@@ -46,7 +46,7 @@ public class MainWindowXamlTests
             .ToHashSet(StringComparer.Ordinal);
 
         // 本次新增的三个待确认相关资源必须既被声明又被引用。
-        foreach (var key in new[] { "CardAccent", "BoolVisibility", "CardSubtitle", "TaskStateLabel" })
+        foreach (var key in new[] { "CardAccent", "BoolVisibility", "CardSubtitle", "TaskStateLabel", "SourceBadgeText", "SourceBadgeBrush" })
         {
             Assert.Contains(key, declared);
             Assert.Contains(key, referenced);
@@ -79,23 +79,29 @@ public class MainWindowXamlTests
     {
         var xaml = ReadXaml();
 
-        // 三层联动：外框发光 / 光点脉冲+扩散环 / 内底色光晕。
-        Assert.Contains("PillBreatheStoryboard", xaml, StringComparison.Ordinal);
+        Assert.Contains("PillBreatheActionRequired", xaml, StringComparison.Ordinal);
+        Assert.Contains("PillBreatheCompleted", xaml, StringComparison.Ordinal);
+        Assert.Contains("PillBreatheRunning", xaml, StringComparison.Ordinal);
         Assert.Contains("PillChromeGlow", xaml, StringComparison.Ordinal);
         Assert.Contains("PillDotScale", xaml, StringComparison.Ordinal);
         Assert.Contains("PillHaloScale", xaml, StringComparison.Ordinal);
         Assert.Contains("PillInnerGlow", xaml, StringComparison.Ordinal);
+        Assert.Contains("#FF38BDF8", xaml, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("#FF7DD3FC", xaml, StringComparison.OrdinalIgnoreCase);
 
-        // 动效数值契约：BlurRadius 8→22、Opacity 0.35→0.95、光点 1.0→1.35、
-        // 光环 1.0→2.1 / 0.85→0、内光晕 0.08→0.24。
         foreach (var expected in new[]
                  {
                      "From=\"8\" To=\"22\"",
-                     "From=\"0.35\" To=\"0.95\"",
+                     "From=\"0.40\" To=\"0.95\"",
                      "From=\"1.0\" To=\"1.35\"",
                      "From=\"1.0\" To=\"2.1\"",
                      "From=\"0.85\" To=\"0\"",
-                     "From=\"0.08\" To=\"0.24\""
+                     "From=\"0.10\" To=\"0.26\"",
+                     "From=\"6\" To=\"18\"",
+                     "From=\"0.35\" To=\"0.85\"",
+                     "From=\"0.08\" To=\"0.20\"",
+                     "Duration=\"0:0:1.2\"",
+                     "From=\"0.20\" To=\"0.48\""
                  })
         {
             Assert.Contains(expected, xaml, StringComparison.Ordinal);

@@ -84,9 +84,17 @@ public sealed class TaskStateLabelConverter : IValueConverter
         // 待确认优先：一张"等你点批准"的卡片不该显示成"完成"。
         if (value is AgentTaskEvent task)
         {
-            return task.IsActionRequired
-                ? _l10n.Get("State.ActionRequired")
-                : LabelFor(task.State);
+            if (task.IsActionRequired)
+            {
+                return _l10n.Get("State.ActionRequired");
+            }
+
+            if (task.IsRunning)
+            {
+                return _l10n.Get("State.Running");
+            }
+
+            return LabelFor(task.State);
         }
 
         return value is AgentTaskState state ? LabelFor(state) : string.Empty;
@@ -158,9 +166,12 @@ public sealed class CardSubtitleConverter : IValueConverter
                 return task.Subtitle!;
             }
 
-            return _l10n.Get(task.IsActionRequired
+            var key = task.IsActionRequired
                 ? "Island.CardActionRequiredSubtitle"
-                : "Island.CardDefaultSubtitle");
+                : task.IsRunning
+                    ? "Island.CardRunningSubtitle"
+                    : "Island.CardDefaultSubtitle";
+            return _l10n.Get(key);
         }
 
         return value is string text && !string.IsNullOrWhiteSpace(text)
@@ -177,6 +188,7 @@ public sealed class CardSubtitleConverter : IValueConverter
 /// <summary>
 /// 卡片左侧强调色指示条。
 /// <list type="bullet">
+///   <item>running：天蓝色 <c>#38BDF8</c>（柔和亮色 <c>#7DD3FC</c>）</item>
 ///   <item>completed：高亮度电光青 <c>#00F5D4</c>（发光色 <c>#00C2FF</c>）</item>
 ///   <item>action-required：高饱和警示琥珀橙 <c>#FF9F1C</c>（核心亮色 <c>#FFD166</c>）</item>
 /// </list>
@@ -196,11 +208,22 @@ public sealed class CardAccentBrushConverter : IValueConverter
     /// <summary>完成态发光色。</summary>
     public static readonly Color CompletedGlowColor = Color.FromRgb(0x00, 0xC2, 0xFF);
 
+    /// <summary>执行中主色。</summary>
+    public static readonly Color RunningColor = Color.FromRgb(0x38, 0xBD, 0xF8);
+
+    /// <summary>执行中柔和亮色。</summary>
+    public static readonly Color RunningSoftColor = Color.FromRgb(0x7D, 0xD3, 0xFC);
+
     public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
         if (value is AgentCue.Core.Models.AgentTaskEvent task)
         {
-            return task.IsActionRequired ? ActionRequiredBrush() : CompletedBrush();
+            if (task.IsActionRequired)
+            {
+                return ActionRequiredBrush();
+            }
+
+            return task.IsRunning ? RunningBrush() : CompletedBrush();
         }
 
         if (value is bool flag)
@@ -224,6 +247,12 @@ public sealed class CardAccentBrushConverter : IValueConverter
         return SharedCompletedBrush ??= CreateFrozen(CompletedColor);
     }
 
+    /// <summary>共享一份已冻结的执行中画刷。</summary>
+    public static SolidColorBrush RunningBrush()
+    {
+        return SharedRunningBrush ??= CreateFrozen(RunningColor);
+    }
+
     private static SolidColorBrush CreateFrozen(Color color)
     {
         var brush = new SolidColorBrush(color);
@@ -234,6 +263,8 @@ public sealed class CardAccentBrushConverter : IValueConverter
     private static SolidColorBrush? SharedActionRequiredBrush;
 
     private static SolidColorBrush? SharedCompletedBrush;
+
+    private static SolidColorBrush? SharedRunningBrush;
 
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
@@ -255,31 +286,73 @@ public sealed class StatusBrushConverter : IValueConverter
 {
     public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
-        var actionRequired = value switch
-        {
-            bool flag => flag,
-            string text => string.Equals(
-                text,
-                AgentCue.Core.Models.AgentTaskKind.ActionRequired,
-                StringComparison.OrdinalIgnoreCase),
-            _ => false
-        };
-
+        var kind = ResolveStatusKind(value);
         var channel = parameter as string ?? "main";
         return channel.ToLowerInvariant() switch
         {
-            "glow" => Frozen(actionRequired
-                ? CardAccentBrushConverter.ActionRequiredCoreColor
-                : CardAccentBrushConverter.CompletedGlowColor),
-            "core" => Frozen(actionRequired
-                ? CardAccentBrushConverter.ActionRequiredCoreColor
-                : CardAccentBrushConverter.CompletedColor),
-            "color" => actionRequired
-                ? CardAccentBrushConverter.ActionRequiredColor
-                : CardAccentBrushConverter.CompletedColor,
-            _ => actionRequired
-                ? CardAccentBrushConverter.ActionRequiredBrush()
-                : CardAccentBrushConverter.CompletedBrush()
+            "glow" => Frozen(GlowColor(kind)),
+            "core" => Frozen(CoreColor(kind)),
+            "color" => MainColor(kind),
+            _ => MainBrush(kind)
+        };
+    }
+
+    private static string ResolveStatusKind(object? value)
+    {
+        return value switch
+        {
+            bool flag => flag
+                ? AgentCue.Core.Models.AgentTaskKind.ActionRequired
+                : AgentCue.Core.Models.AgentTaskKind.Completed,
+            string text when string.Equals(
+                text,
+                AgentCue.Core.Models.AgentTaskKind.ActionRequired,
+                StringComparison.OrdinalIgnoreCase) => AgentCue.Core.Models.AgentTaskKind.ActionRequired,
+            string text when string.Equals(
+                text,
+                AgentCue.Core.Models.AgentTaskKind.Running,
+                StringComparison.OrdinalIgnoreCase) => AgentCue.Core.Models.AgentTaskKind.Running,
+            _ => AgentCue.Core.Models.AgentTaskKind.Completed
+        };
+    }
+
+    private static Color MainColor(string kind)
+    {
+        return kind switch
+        {
+            AgentCue.Core.Models.AgentTaskKind.ActionRequired => CardAccentBrushConverter.ActionRequiredColor,
+            AgentCue.Core.Models.AgentTaskKind.Running => CardAccentBrushConverter.RunningColor,
+            _ => CardAccentBrushConverter.CompletedColor
+        };
+    }
+
+    private static Color GlowColor(string kind)
+    {
+        return kind switch
+        {
+            AgentCue.Core.Models.AgentTaskKind.ActionRequired => CardAccentBrushConverter.ActionRequiredCoreColor,
+            AgentCue.Core.Models.AgentTaskKind.Running => CardAccentBrushConverter.RunningSoftColor,
+            _ => CardAccentBrushConverter.CompletedGlowColor
+        };
+    }
+
+    private static Color CoreColor(string kind)
+    {
+        return kind switch
+        {
+            AgentCue.Core.Models.AgentTaskKind.ActionRequired => CardAccentBrushConverter.ActionRequiredCoreColor,
+            AgentCue.Core.Models.AgentTaskKind.Running => CardAccentBrushConverter.RunningSoftColor,
+            _ => CardAccentBrushConverter.CompletedColor
+        };
+    }
+
+    private static SolidColorBrush MainBrush(string kind)
+    {
+        return kind switch
+        {
+            AgentCue.Core.Models.AgentTaskKind.ActionRequired => CardAccentBrushConverter.ActionRequiredBrush(),
+            AgentCue.Core.Models.AgentTaskKind.Running => CardAccentBrushConverter.RunningBrush(),
+            _ => CardAccentBrushConverter.CompletedBrush()
         };
     }
 
@@ -313,5 +386,162 @@ public sealed class StateVisibilityConverter : IValueConverter
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
         throw new NotSupportedException();
+    }
+}
+
+/// <summary>把任务来源收成卡片上的短标签。绑定整条 <see cref="AgentTaskEvent"/>。</summary>
+public sealed class SourceBadgeTextConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        return SourceBadge.Text(value as AgentTaskEvent);
+    }
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        throw new NotSupportedException();
+    }
+}
+
+/// <summary>
+/// 来源徽标画刷。<c>ConverterParameter</c> 为 <c>stroke</c> 或 <c>foreground</c> 时返回描边或文字色，否则返回半透明底色。
+/// </summary>
+public sealed class SourceBadgeBrushConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        var palette = SourceBadge.Palette(value as AgentTaskEvent);
+        var kind = parameter as string;
+        var color = kind switch
+        {
+            "stroke" => palette.Stroke,
+            "foreground" => palette.Foreground,
+            _ => palette.Fill
+        };
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        throw new NotSupportedException();
+    }
+}
+
+/// <summary>来源徽标的纯逻辑：标签文案与配色，不读磁盘、不访问本地化服务。</summary>
+public static class SourceBadge
+{
+    public readonly record struct PaletteSet(Color Fill, Color Stroke, Color Foreground);
+
+    public static string Text(AgentTaskEvent? evt)
+    {
+        if (evt is null || string.IsNullOrWhiteSpace(evt.SourceId))
+        {
+            return string.Empty;
+        }
+
+        var source = evt.SourceId.Trim().ToLowerInvariant();
+        if (IsWeb(source))
+        {
+            var site = SiteLabel(FindDomain(evt));
+            return site is null ? "Web" : "Web · " + site;
+        }
+
+        return source switch
+        {
+            "cursor" => "Cursor",
+            "claude" => "Claude",
+            "opencode" => "OpenCode",
+            "codex" => "Codex",
+            "workbuddy" => "WorkBuddy",
+            _ => Capitalize(evt.SourceId.Trim())
+        };
+    }
+
+    public static PaletteSet Palette(AgentTaskEvent? evt)
+    {
+        var source = evt?.SourceId?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (IsWeb(source))
+        {
+            source = "web";
+        }
+
+        var (stroke, foreground) = source switch
+        {
+            "cursor" => (Color.FromRgb(0xA5, 0xB4, 0xFC), Color.FromRgb(0xE0, 0xE7, 0xFF)),
+            "claude" => (Color.FromRgb(0xFB, 0x92, 0x3C), Color.FromRgb(0xFF, 0xED, 0xD5)),
+            "web" => (Color.FromRgb(0x22, 0xD3, 0xEE), Color.FromRgb(0xCF, 0xFA, 0xFE)),
+            "workbuddy" => (Color.FromRgb(0x34, 0xD3, 0x99), Color.FromRgb(0xD1, 0xFA, 0xE5)),
+            "opencode" => (Color.FromRgb(0x81, 0x8C, 0xF8), Color.FromRgb(0xE0, 0xE7, 0xFF)),
+            "codex" => (Color.FromRgb(0xF4, 0x72, 0xB6), Color.FromRgb(0xFC, 0xE7, 0xF3)),
+            _ => (Color.FromRgb(0xCB, 0xD5, 0xE1), Color.FromRgb(0xF1, 0xF5, 0xF9))
+        };
+        var fill = Color.FromArgb(0x55, stroke.R, stroke.G, stroke.B);
+        return new PaletteSet(fill, stroke, foreground);
+    }
+
+    private static bool IsWeb(string source)
+    {
+        return source is "web" or "chrome" or "msedge" or "edge";
+    }
+
+    private static string? FindDomain(AgentTaskEvent evt)
+    {
+        if (evt.RoutePayload.TryGetValue("tabDomain", out var domain) && !string.IsNullOrWhiteSpace(domain))
+        {
+            return domain;
+        }
+
+        foreach (var value in evt.RoutePayload.Values)
+        {
+            if (SiteLabel(value) is not null)
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? SiteLabel(string? domain)
+    {
+        if (string.IsNullOrWhiteSpace(domain))
+        {
+            return null;
+        }
+
+        var host = domain.Trim().ToLowerInvariant();
+        if (host.Contains("gemini.google", StringComparison.Ordinal))
+        {
+            return "Gemini";
+        }
+
+        if (host.Contains("chatgpt.com", StringComparison.Ordinal) || host.Contains("chat.openai.com", StringComparison.Ordinal))
+        {
+            return "ChatGPT";
+        }
+
+        if (host.Contains("claude.ai", StringComparison.Ordinal))
+        {
+            return "Claude";
+        }
+
+        if (host.Contains("deepseek.com", StringComparison.Ordinal))
+        {
+            return "DeepSeek";
+        }
+
+        return null;
+    }
+
+    private static string Capitalize(string sourceId)
+    {
+        if (sourceId.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        return char.ToUpperInvariant(sourceId[0]) + sourceId[1..].ToLowerInvariant();
     }
 }

@@ -1,0 +1,171 @@
+<Window x:Class="AgentCue.App.OnboardingWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:conv="clr-namespace:AgentCue.App.Converters"
+        Title="{Binding WindowTitle}"
+        Width="560"
+        SizeToContent="Height"
+        MaxHeight="680"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        ShowInTaskbar="True"
+        Background="Transparent"
+        AllowsTransparency="True"
+        WindowStyle="None"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="Grayscale">
+    <Window.Resources>
+        <conv:BoolVisibilityConverter x:Key="BoolVisibility"/>
+
+        <Style x:Key="GhostButton" TargetType="Button">
+            <Setter Property="Foreground" Value="#FFE7F6FF"/>
+            <Setter Property="Background" Value="#1AFFFFFF"/>
+            <Setter Property="BorderBrush" Value="#4D28D7FF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Chrome" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#333DDCFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource GhostButton}">
+            <Setter Property="Background" Value="#3328D7FF"/>
+            <Setter Property="BorderBrush" Value="#FF28D7FF"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+
+        <Style x:Key="DismissButton" TargetType="Button">
+            <Setter Property="Content" Value="×"/>
+            <Setter Property="Width" Value="26"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Foreground" Value="#FFC5CEDA"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Disc" Background="{TemplateBinding Background}" CornerRadius="13">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Disc" Property="Background" Value="#55E85D4C"/>
+                                <Setter Property="Foreground" Value="#FFFFF6F4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Border CornerRadius="16" BorderThickness="1" BorderBrush="#663DDCFF" Margin="12"
+            MouseLeftButtonDown="OnHeaderDrag">
+        <Border.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Color="#F51A1E2A" Offset="0"/>
+                <GradientStop Color="#F0101218" Offset="1"/>
+            </LinearGradientBrush>
+        </Border.Background>
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="18" ShadowDepth="0" Opacity="0.45" Color="#000000"/>
+        </Border.Effect>
+
+        <DockPanel LastChildFill="True">
+            <Grid DockPanel.Dock="Top" Margin="18,14,10,6">
+                <StackPanel>
+                    <TextBlock Text="{Binding WindowTitle}" Foreground="#FFF6F9FD" FontSize="16" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding StepLabel}" Foreground="#FF8FE7FF" FontSize="11" Margin="0,4,0,0"/>
+                </StackPanel>
+                <Button HorizontalAlignment="Right" VerticalAlignment="Top"
+                        Style="{StaticResource DismissButton}" Click="OnCloseClick"/>
+            </Grid>
+
+            <Grid DockPanel.Dock="Bottom" Margin="18,8,18,16">
+                <Button Content="{Binding BackLabel}" HorizontalAlignment="Left"
+                        Style="{StaticResource GhostButton}" Click="OnBackClick"
+                        Visibility="{Binding CanGoBack, Converter={StaticResource BoolVisibility}}"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Content="{Binding NextLabel}" Style="{StaticResource PrimaryButton}"
+                            Click="OnNextClick" Margin="0,0,0,0"
+                            Visibility="{Binding CanGoNext, Converter={StaticResource BoolVisibility}}"/>
+                    <Button Content="{Binding StartLabel}" Style="{StaticResource PrimaryButton}"
+                            Click="OnStartClick" Margin="8,0,0,0"
+                            Visibility="{Binding IsStep3, Converter={StaticResource BoolVisibility}}"/>
+                </StackPanel>
+            </Grid>
+
+            <StackPanel Margin="18,8,18,4">
+                <StackPanel Visibility="{Binding IsStep1, Converter={StaticResource BoolVisibility}}">
+                    <TextBlock Text="{Binding WelcomeTitle}" Foreground="#FFF7F9FC" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding WelcomeBody}" Foreground="#FFB7C0CE" FontSize="12.5"
+                               TextWrapping="Wrap" Margin="0,8,0,14"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
+                        <Button Content="{Binding ChineseLanguageLabel}" Style="{StaticResource GhostButton}"
+                                Click="OnChineseClick" Margin="0,0,8,0"/>
+                        <Button Content="{Binding EnglishLanguageLabel}" Style="{StaticResource GhostButton}"
+                                Click="OnEnglishClick"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <Border Width="14" Height="14" CornerRadius="7" Background="#FF38BDF8" Margin="0,0,8,0"/>
+                        <TextBlock Text="{Binding LegendRunning}" Foreground="#FF7DD3FC" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <Border Width="14" Height="14" CornerRadius="7" Background="#FF00F5D4" Margin="0,0,8,0"/>
+                        <TextBlock Text="{Binding LegendCompleted}" Foreground="#FF00F5D4" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <Border Width="14" Height="14" CornerRadius="7" Background="#FFFF9F1C" Margin="0,0,8,0"/>
+                        <TextBlock Text="{Binding LegendAction}" Foreground="#FFFFD166" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel Visibility="{Binding IsStep2, Converter={StaticResource BoolVisibility}}">
+                    <TextBlock Text="{Binding EnvironmentTitle}" Foreground="#FFF7F9FC" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding EnvironmentSummary}" Foreground="#FFB7C0CE" FontSize="12.5"
+                               TextWrapping="Wrap" Margin="0,8,0,12"/>
+                    <TextBlock Text="{Binding CapabilityHeading}" Foreground="#FFFFD166" FontSize="12.5"
+                               FontWeight="SemiBold" Margin="0,0,0,6"/>
+                    <Border Background="#33FF9F1C" CornerRadius="8">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="3"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Background="#FFFF9F1C" CornerRadius="8,0,0,8"/>
+                            <TextBlock Grid.Column="1" Text="{Binding CapabilityNotice}" Margin="12,10"
+                                       TextWrapping="Wrap" FontWeight="SemiBold" Foreground="#FFFFD166" FontSize="12.5"/>
+                        </Grid>
+                    </Border>
+                </StackPanel>
+
+                <StackPanel Visibility="{Binding IsStep3, Converter={StaticResource BoolVisibility}}">
+                    <TextBlock Text="{Binding TryTitle}" Foreground="#FFF7F9FC" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding TryBody}" Foreground="#FFB7C0CE" FontSize="12.5"
+                               TextWrapping="Wrap" Margin="0,8,0,14"/>
+                    <Button Content="{Binding SendDemoLabel}" HorizontalAlignment="Left"
+                            Style="{StaticResource PrimaryButton}" Click="OnSendDemoClick"/>
+                </StackPanel>
+            </StackPanel>
+        </DockPanel>
+    </Border>
+</Window>

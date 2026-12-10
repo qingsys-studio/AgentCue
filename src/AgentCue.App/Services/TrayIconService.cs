@@ -7,6 +7,7 @@ using System.Windows.Forms;
 using System.Windows.Threading;
 using AgentCue.App.ViewModels;
 using AgentCue.Collectors.Notifications;
+using AgentCue.Core.Services;
 using AgentCue.Core.Storage;
 
 namespace AgentCue.App.Services;
@@ -20,14 +21,24 @@ internal sealed class TrayIconService : IDisposable
     private readonly SelfNotificationSuppressor _selfNotifications;
     private readonly EnvironmentSelfCheckService? _environmentCheck;
     private readonly LocalizationService _l10n;
+    private readonly Action? _showOnboarding;
+    private readonly Action? _openFeedback;
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _menu;
     private readonly ToolStripMenuItem _autoStartItem;
+    private readonly ToolStripMenuItem _updateItem;
+    private readonly ToolStripMenuItem _trialItem;
     private readonly ToolStripMenuItem[] _languageItems;
     private readonly Icon _icon;
     private readonly Dispatcher _dispatcher;
     private bool _startupGuidancePending;
     private bool _disposed;
+    private TrialStatus _trialStatus = TrialStatus.Active;
+    private int _trialDays = 30;
+    private string _updateVersion = string.Empty;
+    private string _changelogZh = string.Empty;
+    private string _changelogEn = string.Empty;
+    private string? _downloadUrl;
 
     public TrayIconService(
         IslandViewModel viewModel,
@@ -36,7 +47,9 @@ internal sealed class TrayIconService : IDisposable
         SelfNotificationSuppressor? selfNotifications = null,
         EnvironmentSelfCheckService? environmentCheck = null,
         LocalizationService? localization = null,
-        Dispatcher? dispatcher = null)
+        Dispatcher? dispatcher = null,
+        Action? showOnboarding = null,
+        Action? openFeedback = null)
     {
         ArgumentNullException.ThrowIfNull(viewModel);
         ArgumentNullException.ThrowIfNull(window);
@@ -47,6 +60,8 @@ internal sealed class TrayIconService : IDisposable
         _selfNotifications = selfNotifications ?? new SelfNotificationSuppressor();
         _environmentCheck = environmentCheck;
         _l10n = localization ?? LocalizationService.Current;
+        _showOnboarding = showOnboarding;
+        _openFeedback = openFeedback;
         // UI 线程调度器：菜单文本更新必须回到它上面执行（WinForms 控件非线程安全）。
         _dispatcher = dispatcher ?? window.Dispatcher;
         _autoStart = new AutoStartService();
@@ -57,6 +72,9 @@ internal sealed class TrayIconService : IDisposable
             Checked = _autoStart.IsEnabled()
         };
         _autoStartItem.Click += (_, _) => ToggleAutoStart();
+        _updateItem = new ToolStripMenuItem { Tag = MenuKeys.Update, Visible = false };
+        _updateItem.Click += (_, _) => OpenAvailableUpdate();
+        _trialItem = new ToolStripMenuItem { Tag = MenuKeys.Trial, Enabled = false };
         _languageItems =
         [
             CreateLanguageItem(LocalizationService.Auto),
@@ -111,14 +129,34 @@ internal sealed class TrayIconService : IDisposable
     private ContextMenuStrip BuildMenu()
     {
         var menu = new ContextMenuStrip();
-        menu.Items.Add(CreateMenuItem(MenuKeys.ToggleIsland, (_, _) => _window.ToggleIslandVisibility()));
+        menu.Items.Add(_updateItem);
+        menu.Items.Add(_trialItem);
+        menu.Items.Add(CreateMenuItem(MenuKeys.ToggleIsland, (_, _) =>
+        {
+            if (IsTrialExpired())
+            {
+                return;
+            }
+
+            _window.ToggleIslandVisibility();
+        }));
         menu.Items.Add(CreateMenuItem(MenuKeys.EnvironmentCheck, (_, _) => OpenSetupGuide()));
+        menu.Items.Add(CreateMenuItem(MenuKeys.QuickStart, (_, _) =>
+        {
+            if (IsTrialExpired())
+            {
+                return;
+            }
+
+            _showOnboarding?.Invoke();
+        }));
         menu.Items.Add(CreateMenuItem(MenuKeys.ClearAll, (_, _) => Run(_viewModel.ClearAllAsync)));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_autoStartItem);
         menu.Items.Add(CreateMenuItem(MenuKeys.SendTest, (_, _) => Run(SendTestNotificationAsync)));
         menu.Items.Add(CreateMenuItem(MenuKeys.OpenConfig, (_, _) => OpenConfigDirectory()));
         menu.Items.Add(CreateMenuItem(MenuKeys.OpenDiagnostics, (_, _) => OpenDiagnosticsLog()));
+        menu.Items.Add(CreateMenuItem(MenuKeys.Feedback, (_, _) => _openFeedback?.Invoke()));
         menu.Items.Add(new ToolStripSeparator());
 
         var languageMenu = new ToolStripMenuItem(_l10n.Get("Tray.Language")) { Tag = MenuKeys.Language };
@@ -194,6 +232,11 @@ internal sealed class TrayIconService : IDisposable
             }
 
             menuItem.Text = MenuLabelFor(menuItem);
+            if (string.Equals(menuItem.Tag as string, MenuKeys.ToggleIsland, StringComparison.Ordinal)
+                || string.Equals(menuItem.Tag as string, MenuKeys.QuickStart, StringComparison.Ordinal))
+            {
+                menuItem.Enabled = !IsTrialExpired();
+            }
         }
 
         foreach (var item in _languageItems)
@@ -215,11 +258,17 @@ internal sealed class TrayIconService : IDisposable
         {
             MenuKeys.ToggleIsland => _l10n.Get("Tray.ToggleIsland"),
             MenuKeys.EnvironmentCheck => _l10n.Get("Tray.EnvironmentCheck"),
+            MenuKeys.QuickStart => _l10n.Get("Tray.QuickStart"),
             MenuKeys.ClearAll => _l10n.Get("Tray.ClearAll"),
             MenuKeys.SendTest => _l10n.Get("Tray.SendTest"),
             MenuKeys.OpenConfig => _l10n.Get("Tray.OpenConfig"),
             MenuKeys.OpenDiagnostics => _l10n.Get("Tray.OpenDiagnostics"),
+            MenuKeys.Feedback => _l10n.Get("Tray.Feedback"),
             MenuKeys.Exit => _l10n.Get("Tray.Exit"),
+            MenuKeys.Update => _l10n.Format("Tray.UpdateAvailable", string.IsNullOrWhiteSpace(_updateVersion) ? "…" : _updateVersion),
+            MenuKeys.Trial => _trialStatus == TrialStatus.Expired
+                ? _l10n.Get("Tray.TrialExpired")
+                : _l10n.Format("Tray.TrialActive", _trialDays),
             _ => null
         };
 
@@ -230,12 +279,100 @@ internal sealed class TrayIconService : IDisposable
     {
         public const string ToggleIsland = "menu.toggle-island";
         public const string EnvironmentCheck = "menu.environment-check";
+        public const string QuickStart = "menu.quick-start";
         public const string ClearAll = "menu.clear-all";
         public const string SendTest = "menu.send-test";
         public const string OpenConfig = "menu.open-config";
         public const string OpenDiagnostics = "menu.open-diagnostics";
         public const string Language = "menu.language";
         public const string Exit = "menu.exit";
+        public const string Feedback = "menu.feedback";
+        public const string Update = "menu.update";
+        public const string Trial = "menu.trial";
+    }
+
+    private bool IsTrialExpired()
+    {
+        return _trialStatus == TrialStatus.Expired;
+    }
+
+    /// <summary>托盘只读试用状态。到期时文案切换为“试用已到期”，并禁用灵动岛与新手引导入口。</summary>
+    public void SetTrialStatus(TrialStatus status, int daysRemaining)
+    {
+        _trialStatus = status;
+        _trialDays = Math.Max(0, daysRemaining);
+        if (_dispatcher.CheckAccess())
+        {
+            ApplyLanguageToMenu();
+        }
+        else
+        {
+            _dispatcher.BeginInvoke(new Action(ApplyLanguageToMenu));
+        }
+    }
+
+    /// <summary>在菜单顶部显示新版本入口。点击后由 <see cref="OpenAvailableUpdate"/> 展示日志并打开下载地址。</summary>
+    public void ShowUpdateAvailable(string version, string? changelogZh, string? changelogEn, string? downloadUrl)
+    {
+        _updateVersion = version ?? string.Empty;
+        _changelogZh = changelogZh ?? string.Empty;
+        _changelogEn = changelogEn ?? string.Empty;
+        _downloadUrl = downloadUrl;
+        _updateItem.Visible = !string.IsNullOrWhiteSpace(_updateVersion);
+        if (_dispatcher.CheckAccess())
+        {
+            ApplyLanguageToMenu();
+        }
+        else
+        {
+            _dispatcher.BeginInvoke(new Action(ApplyLanguageToMenu));
+        }
+    }
+
+    /// <summary>即将到期的每日一次温和提示。</summary>
+    public void ShowTrialExpiringBalloon(int daysRemaining)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        ShowSelfBalloon(
+            _l10n.Get("Balloon.AgentCue"),
+            _l10n.Format("Balloon.TrialExpiring", Math.Max(0, daysRemaining)),
+            ToolTipIcon.Info);
+    }
+
+    private void OpenAvailableUpdate()
+    {
+        var changelog = _l10n.IsChinese ? _changelogZh : _changelogEn;
+        if (string.IsNullOrWhiteSpace(changelog))
+        {
+            changelog = _l10n.IsChinese ? _changelogEn : _changelogZh;
+        }
+
+        if (!string.IsNullOrWhiteSpace(changelog))
+        {
+            System.Windows.MessageBox.Show(
+                changelog,
+                _l10n.Format("Tray.UpdateAvailable", _updateVersion),
+                System.Windows.MessageBoxButton.OK,
+                System.Windows.MessageBoxImage.Information);
+        }
+
+        if (string.IsNullOrWhiteSpace(_downloadUrl))
+        {
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(_downloadUrl) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex);
+        }
     }
 
     /// <summary>

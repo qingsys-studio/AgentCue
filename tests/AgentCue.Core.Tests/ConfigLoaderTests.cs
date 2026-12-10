@@ -66,7 +66,7 @@ public class ConfigLoaderTests
     }
 
     [Fact]
-    public void DefaultFile_ContainsOnlyCurrentSixFields()
+    public void DefaultFile_ContainsCurrentFields()
     {
         using var temp = new TempWorkspace();
         var path = temp.GetPath("config/rules.json");
@@ -77,7 +77,7 @@ public class ConfigLoaderTests
         var fields = document.RootElement.EnumerateObject().Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
 
         Assert.Equal(
-            ["AuthToken", "DebounceMilliseconds", "EnableDiagnosticsLog", "HttpPort", "Language", "NotificationKeywords"],
+            ["AuthToken", "CheckUpdatesOnStartup", "DebounceMilliseconds", "EnableDiagnosticsLog", "FeedbackEndpoint", "HttpPort", "Language", "NotificationKeywords", "OnboardingCompleted", "SchemaVersion", "UpdateManifestUrl"],
             fields);
 
         // 已退役的旧键不得再写回文件。
@@ -119,6 +119,54 @@ public class ConfigLoaderTests
         Assert.Equal("auto", new ConfigLoader().LoadOrCreate(path).Language);
     }
 
+    [Fact]
+    public void LegacyFile_WithoutSchemaOrOnboarding_UsesDefaults()
+    {
+        using var temp = new TempWorkspace();
+        var path = temp.GetPath("config/rules.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var original = """
+            {
+              "HttpPort": 18923,
+              "AuthToken": "abc123abc123abc123abc123abc123ab",
+              "Language": "en-US"
+            }
+            """;
+        File.WriteAllText(path, original);
+
+        var loaded = new ConfigLoader().LoadOrCreate(path);
+
+        Assert.Equal(1, loaded.SchemaVersion);
+        Assert.False(loaded.OnboardingCompleted);
+        Assert.Equal("en-US", loaded.Language);
+        Assert.Equal("abc123abc123abc123abc123abc123ab", loaded.AuthToken);
+        // 旧文件本身不被改写，避免一次读取就改掉用户配置。
+        Assert.Equal(original, File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void LegacyFile_WithoutUpdateFields_KeepsSafeDefaults()
+    {
+        using var temp = new TempWorkspace();
+        var path = temp.GetPath("config/rules.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, """
+            {
+              "HttpPort": 18923,
+              "AuthToken": "abc",
+              "Language": "zh-CN"
+            }
+            """);
+
+        var loaded = new ConfigLoader().LoadOrCreate(path);
+
+        Assert.Equal(string.Empty, loaded.FeedbackEndpoint);
+        Assert.Equal(string.Empty, loaded.UpdateManifestUrl);
+        Assert.True(loaded.CheckUpdatesOnStartup);
+        Assert.Equal(1, loaded.SchemaVersion);
+        Assert.Equal("zh-CN", loaded.Language);
+    }
+
     private static void AssertRules(RulesConfig config)
     {
         Assert.Equal(18923, config.HttpPort);
@@ -126,6 +174,11 @@ public class ConfigLoaderTests
         Assert.Matches("^[0-9a-f]{32}$", config.AuthToken);
         Assert.True(config.EnableDiagnosticsLog);
         Assert.Equal("auto", config.Language);
+        Assert.Equal(1, config.SchemaVersion);
+        Assert.False(config.OnboardingCompleted);
+        Assert.Equal(string.Empty, config.FeedbackEndpoint);
+        Assert.Equal(string.Empty, config.UpdateManifestUrl);
+        Assert.True(config.CheckUpdatesOnStartup);
         Assert.Equal(
             new[] { "gemini", "chatgpt", "openai", "claude", "deepseek", "workbuddy", "cursor", "codex", "kimi", "qwen", "doubao", "perplexity", "poe" },
             config.NotificationKeywords);

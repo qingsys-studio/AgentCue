@@ -94,9 +94,9 @@ public class TaskIdentityDedupTests
     }
 
     [Fact]
-    public async Task DuplicateCard_ShowsLatestSource()
+    public async Task DuplicateCard_KeepsHigherPrioritySource()
     {
-        // 用户选择：跨来源重复时显示"最新上报的那个来源"。
+        // 后到的 claude 不得把来源徽标改写成 claude；Cursor 代表用户正在看的窗口。
         var engine = new TaskQueueEngine(new InMemoryQueueStore(), TimeSpan.FromMilliseconds(3000));
 
         await engine.EnqueueEventAsync(EventFactory.Completed(
@@ -104,7 +104,53 @@ public class TaskIdentityDedupTests
         await engine.EnqueueEventAsync(EventFactory.Completed(
             "claude-1", "claude", Workspace, T0.AddMilliseconds(28), "FamilyCode", Session));
 
-        Assert.Equal("claude", Assert.Single(engine.GetSnapshot()).SourceId);
+        Assert.Equal("cursor", Assert.Single(engine.GetSnapshot()).SourceId);
+    }
+
+    [Fact]
+    public async Task SameSessionRunningThenCompleted_StaysOneCursorCard()
+    {
+        const string session = "94caa725-9117-4bed-a393-b06e2393900d";
+        const string workspace = @"E:\01_Work\01_PersonalProjects\026-AgentCue";
+        var engine = new TaskQueueEngine(new InMemoryQueueStore(), TimeSpan.FromMilliseconds(3000));
+        var runningAt = new DateTimeOffset(2026, 12, 10, 6, 54, 28, TimeSpan.Zero);
+        var doneAt = new DateTimeOffset(2026, 12, 10, 6, 54, 52, TimeSpan.Zero);
+
+        await engine.EnqueueEventAsync(EventFactory.Create(
+            "cursor-run", "cursor", workspace, AgentTaskState.Running, runningAt,
+            "进行一次git提交", session, "workspace",
+            new Dictionary<string, string> { ["windowHint"] = "Cursor" },
+            AgentTaskKind.Running));
+        await engine.EnqueueEventAsync(EventFactory.Create(
+            "claude-run", "claude", workspace, AgentTaskState.Running, runningAt.AddMilliseconds(20),
+            "进行一次git提交", session, "terminal",
+            new Dictionary<string, string> { ["terminalPid"] = "9001" },
+            AgentTaskKind.Running));
+
+        var running = Assert.Single(engine.GetSnapshot());
+        Assert.Equal("cursor", running.SourceId);
+        Assert.Equal("workspace", running.RouteType);
+        Assert.True(running.IsRunning);
+
+        await engine.EnqueueEventAsync(EventFactory.Create(
+            "cursor-done", "cursor", workspace, AgentTaskState.Completed, doneAt,
+            "026-AgentCue", session, "workspace",
+            new Dictionary<string, string> { ["windowHint"] = "Cursor" },
+            AgentTaskKind.Completed));
+        await engine.EnqueueEventAsync(EventFactory.Create(
+            "claude-done", "claude", workspace, AgentTaskState.Completed, doneAt.AddMilliseconds(30),
+            "026-AgentCue", session, "terminal",
+            new Dictionary<string, string> { ["terminalPid"] = "9001" },
+            AgentTaskKind.Completed));
+
+        var only = Assert.Single(engine.GetSnapshot());
+        Assert.Equal("cursor", only.SourceId);
+        Assert.Equal("workspace", only.RouteType);
+        Assert.Equal("Cursor", only.RoutePayload["windowHint"]);
+        Assert.False(only.RoutePayload.ContainsKey("terminalPid"));
+        Assert.Equal(AgentTaskKind.Completed, only.Kind);
+        Assert.False(only.IsRunning);
+        Assert.Equal(session, only.Subtitle);
     }
 
     [Fact]
@@ -206,7 +252,7 @@ public class TaskIdentityDedupTests
         var only = Assert.Single(engine.GetSnapshot());
         Assert.Equal("a1", only.EventId);
         Assert.True(only.IsActionRequired);
-        Assert.Equal("claude", only.SourceId);
+        Assert.Equal("cursor", only.SourceId);
     }
 
     [Fact]
@@ -250,5 +296,49 @@ public class TaskIdentityDedupTests
         Assert.Equal("workspace", only.RouteType);
         Assert.Equal("Cursor", only.RoutePayload["windowHint"]);
         Assert.False(only.RoutePayload.ContainsKey("terminalPid"));
+    }
+
+    [Fact]
+    public async Task NoSessionRunning_CrossSourceWithinOneSecond_CollapsesToCursor()
+    {
+        var engine = new TaskQueueEngine(new InMemoryQueueStore(), TimeSpan.FromMilliseconds(3000));
+        var at = new DateTimeOffset(2026, 12, 10, 7, 10, 0, TimeSpan.Zero);
+        const string project = @"E:\01_Work\01_PersonalProjects\026-AgentCue";
+
+        await engine.EnqueueEventAsync(EventFactory.Create(
+            "cursor-run", "cursor", project, AgentTaskState.Running, at,
+            "026-AgentCue", null, "workspace",
+            new Dictionary<string, string> { ["windowHint"] = "Cursor", ["workspacePath"] = project },
+            AgentTaskKind.Running));
+        await engine.EnqueueEventAsync(EventFactory.Create(
+            "claude-run", "claude", @"C:\Users\demo\.claude", AgentTaskState.Running, at.AddSeconds(1),
+            "任务执行中", null, "terminal",
+            new Dictionary<string, string> { ["terminalPid"] = "9001" },
+            AgentTaskKind.Running));
+
+        var only = Assert.Single(engine.GetSnapshot());
+        Assert.Equal("cursor", only.SourceId);
+        Assert.Equal("workspace", only.RouteType);
+        Assert.Equal("Cursor", only.RoutePayload["windowHint"]);
+        Assert.False(only.RoutePayload.ContainsKey("terminalPid"));
+        Assert.Equal(project, only.ContextKey);
+        Assert.Equal("026-AgentCue", only.Title);
+        Assert.True(only.IsRunning);
+    }
+
+    [Fact]
+    public async Task NoSessionRunning_DifferentProjectsWithRealTitles_StaySeparate()
+    {
+        var engine = new TaskQueueEngine(new InMemoryQueueStore(), TimeSpan.FromMilliseconds(3000));
+        var at = new DateTimeOffset(2026, 12, 10, 7, 12, 0, TimeSpan.Zero);
+
+        await engine.EnqueueEventAsync(EventFactory.Create(
+            "cursor-run", "cursor", @"E:\work\Alpha", AgentTaskState.Running, at,
+            "Alpha", null, "workspace", null, AgentTaskKind.Running));
+        await engine.EnqueueEventAsync(EventFactory.Create(
+            "claude-run", "claude", @"E:\work\Beta", AgentTaskState.Running, at.AddSeconds(1),
+            "Beta", null, "terminal", null, AgentTaskKind.Running));
+
+        Assert.Equal(2, engine.GetSnapshot().Count);
     }
 }

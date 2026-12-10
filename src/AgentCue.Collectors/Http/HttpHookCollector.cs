@@ -259,6 +259,18 @@ public sealed class HttpHookCollector : IAgentCollector
         var sourceId = string.IsNullOrWhiteSpace(incoming.SourceId) ? "http" : incoming.SourceId.Trim();
         var contextKey = string.IsNullOrWhiteSpace(incoming.ContextKey) ? eventId : incoming.ContextKey.Trim();
         var title = incoming.Title?.Trim() ?? string.Empty;
+        var normalizedKind = AgentTaskKind.Normalize(incoming.Kind);
+        if (string.IsNullOrWhiteSpace(title) && AgentTaskKind.IsRunning(normalizedKind))
+        {
+            var chinese = CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+            title = chinese ? "任务执行中" : "Task Running";
+        }
+
+        if (AgentTaskKind.IsRunning(normalizedKind) && incoming.State is null)
+        {
+            state = AgentTaskState.Running;
+        }
+
         var routeType = string.IsNullOrWhiteSpace(incoming.RouteType) ? "workspace" : incoming.RouteType.Trim();
         var payload = incoming.RoutePayload ?? new Dictionary<string, string>();
         taskEvent = new AgentTaskEvent(
@@ -271,7 +283,7 @@ public sealed class HttpHookCollector : IAgentCollector
             timestamp,
             routeType,
             new Dictionary<string, string>(payload),
-            AgentTaskKind.Normalize(incoming.Kind));
+            normalizedKind);
         error = string.Empty;
         return true;
     }

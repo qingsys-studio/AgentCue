@@ -24,6 +24,7 @@ public class TaskKindTests
         Assert.Equal(AgentTaskKind.Completed, evt.Kind);
         Assert.Equal(AgentTaskKind.Completed, evt.NormalizedKind);
         Assert.False(evt.IsActionRequired);
+        Assert.False(evt.IsRunning);
     }
 
     [Fact]
@@ -38,6 +39,9 @@ public class TaskKindTests
     }
 
     [Theory]
+    [InlineData("running", "running")]
+    [InlineData("RUNNING", "running")]
+    [InlineData("Running", "running")]
     [InlineData("action-required", "action-required")]
     [InlineData("ACTION-REQUIRED", "action-required")]
     [InlineData("action_required", "action-required")]
@@ -49,7 +53,7 @@ public class TaskKindTests
     [InlineData("", "completed")]
     [InlineData("   ", "completed")]
     [InlineData(null, "completed")]
-    public void Normalize_AcceptsOnlyTwoSemanticValues(string? input, string expected)
+    public void Normalize_AcceptsThreeSemanticValues(string? input, string expected)
     {
         Assert.Equal(expected, AgentTaskKind.Normalize(input));
     }

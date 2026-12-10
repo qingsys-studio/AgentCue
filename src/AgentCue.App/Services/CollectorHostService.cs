@@ -28,6 +28,8 @@ internal sealed class CollectorHostService : IAsyncDisposable
     private readonly string _openCodePermissionTitle;
     private IReadOnlyList<string> _hookResults = [];
     private int _stopped;
+    private CancellationTokenSource? _pruneCts;
+    private Task? _pruneLoop;
 
     public CollectorHostService(
         TaskQueueEngine engine,
@@ -171,6 +173,10 @@ internal sealed class CollectorHostService : IAsyncDisposable
 
         // 生产路径显式透传配置开关：关闭诊断时不得向真实数据目录写日志。
         ApplyHookDeduplication(_notification, hookResults, _diagnostics);
+        if (_pruneLoop is null)
+        {
+            StartRunningPruneLoop();
+        }
 
         var started = new List<IAgentCollector>();
         try
@@ -199,6 +205,8 @@ internal sealed class CollectorHostService : IAsyncDisposable
             return;
         }
 
+        await StopRunningPruneLoopAsync().ConfigureAwait(false);
+
         for (var i = _collectors.Count - 1; i >= 0; i--)
         {
             var collector = _collectors[i];
@@ -217,6 +225,64 @@ internal sealed class CollectorHostService : IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         return new ValueTask(StopAsync(CancellationToken.None));
+    }
+
+    /// <summary>
+    /// 每 60 秒清一次滞留超过 30 分钟的 running 卡片。启动时先清一次，避免上次中断留下的僵尸再多等一分钟。
+    /// </summary>
+    private void StartRunningPruneLoop()
+    {
+        _pruneCts = new CancellationTokenSource();
+        var token = _pruneCts.Token;
+        _pruneLoop = Task.Run(() => PruneRunningLoopAsync(token), CancellationToken.None);
+    }
+
+    private async Task PruneRunningLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await _engine.PruneStaleRunning(TaskQueueEngine.DefaultRunningTtl, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Write("queue", "prune running failed: " + ex.Message, _diagnostics);
+            }
+
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+    }
+
+    private async Task StopRunningPruneLoopAsync()
+    {
+        var loop = _pruneLoop;
+        _pruneCts?.Cancel();
+        if (loop is not null)
+        {
+            try
+            {
+                await loop.WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        _pruneCts?.Dispose();
+        _pruneCts = null;
+        _pruneLoop = null;
     }
 
     private void OnEventProduced(object? sender, AgentTaskEvent evt)

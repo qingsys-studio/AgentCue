@@ -13,15 +13,18 @@ rem
 rem  流程：
 rem    1. 自动识别上一版（安装包先于 git tag 先于 csproj），建议版本号 = 上一版 +1
 rem    2. 询问版本号（直接回车 = 建议值）
-rem    3. 自包含发布到临时暂存目录
-rem    4. 探测 Inno Setup 编译器 ISCC.exe
-rem    5. 编译安装包，随后清理暂存目录
+rem    3. 自包含 + ReadyToRun 发布到临时暂存目录（仍是目录发布，不打单文件）
+rem    4. 对 Core / Routers / Collectors 做 Obfuscar 分层混淆
+rem    5. 执行 AgentCue.App.exe --smoke-check，退出码非 0 则中止出包
+rem    6. 探测 Inno Setup 编译器 ISCC.exe 并编译安装包，随后清理暂存目录
 rem
 rem  退出码：
 rem    0 = 安装包构建成功
 rem    1 = 版本号非法 / dotnet publish 失败 / 安装脚本缺失
 rem    2 = 未检测到 Inno Setup（暂存目录已清理）
 rem    3 = ISCC 编译失败
+rem    4 = Obfuscar 混淆失败
+rem    5 = 混淆后 --smoke-check 未通过（已中止出包）
 rem ===========================================================================
 
 rem --- 0. 自动识别上一版并 +1 ------------------------------------------------
@@ -107,7 +110,7 @@ rem 刻意不使用 PublishSingleFile：单文件模式每次 --emit 都要先�
 rem 70+MB 内容解压到临时目录，实测单次调用接近 2 秒，会明显拖慢
 rem Cursor/Claude 的 stop 钩子。改为普通目录发布，由 Inno Setup
 rem 统一做 LZMA2 压缩成一个安装包，运行期直接加载 DLL，无需解压。
-echo [1/3] 正在发布自包含程序到暂存目录 ...
+echo [1/4] 正在发布自包含程序到暂存目录（PublishReadyToRun=true）...
 if exist "%STAGE_DIR%" rmdir /s /q "%STAGE_DIR%"
 mkdir "%STAGE_DIR%" >nul 2>&1
 
@@ -115,6 +118,7 @@ dotnet publish src/AgentCue.App/AgentCue.App.csproj ^
     -c Release ^
     -r win-x64 ^
     --self-contained true ^
+    -p:PublishReadyToRun=true ^
     -p:Version=!APP_VERSION! ^
     -p:AssemblyVersion=!VERSION_INFO! ^
     -p:FileVersion=!VERSION_INFO! ^
@@ -145,6 +149,82 @@ if exist "%STAGE_DIR%\portable.flag" del /q "%STAGE_DIR%\portable.flag" >nul 2>&
 rem 调试符号不随安装包分发。
 if exist "%STAGE_DIR%\*.pdb" del /q "%STAGE_DIR%\*.pdb" >nul 2>&1
 
+rem --- 2. Obfuscar 分层混淆三个核心 DLL ------------------------------------
+rem ReadyToRun 本机映像与 IL 混淆不能共存：先把三个核心程序集重新编成纯 IL，
+rem 覆盖暂存目录里的 ReadyToRun 副本，再就地混淆。App.exe 与其余程序集保持 ReadyToRun。
+echo.
+echo [2/4] 正在对 Core / Routers / Collectors 做分层混淆 ...
+call :build_il_assembly src\AgentCue.Core\AgentCue.Core.csproj net10.0 AgentCue.Core.dll
+if errorlevel 1 exit /b 4
+call :build_il_assembly src\AgentCue.Routers\AgentCue.Routers.csproj net10.0 AgentCue.Routers.dll
+if errorlevel 1 exit /b 4
+call :build_il_assembly src\AgentCue.Collectors\AgentCue.Collectors.csproj net10.0 AgentCue.Collectors.dll
+if errorlevel 1 exit /b 4
+
+set "OBFUSCAR_DIR=%~dp0tools\obfuscar"
+set "OBFUSCAR=%OBFUSCAR_DIR%\obfuscar.console.exe"
+echo       正在安装 Obfuscar.GlobalTool 3.0.2 ...
+dotnet tool uninstall Obfuscar.GlobalTool --tool-path "%OBFUSCAR_DIR%" >nul 2>&1
+dotnet tool install Obfuscar.GlobalTool --version 3.0.2 --tool-path "%OBFUSCAR_DIR%"
+if not exist "%OBFUSCAR%" (
+    echo.
+    echo [错误] 未能安装或找到 Obfuscar.Console：%OBFUSCAR%
+    echo        请确认本机可以访问 NuGet，然后重试 build-installer.bat。
+    pause
+    exit /b 4
+)
+
+if exist "%OUT_DIR%\obfuscated" rmdir /s /q "%OUT_DIR%\obfuscated"
+rem Obfuscar 3 不再接受 $(Var) 替换，这里把模板写成绝对路径后再调用。
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$xml=[IO.File]::ReadAllText('%~dp0tools\obfuscar.xml'); $xml=$xml.Replace('__INPATH__','%STAGE_DIR%'); $xml=$xml.Replace('__OUTPATH__','%OUT_DIR%\obfuscated'); [IO.File]::WriteAllText('%OUT_DIR%\obfuscar.runtime.xml',$xml)"
+if errorlevel 1 (
+    echo.
+    echo [错误] 无法生成 Obfuscar 运行配置。
+    pause
+    exit /b 4
+)
+"%OBFUSCAR%" "%OUT_DIR%\obfuscar.runtime.xml"
+if errorlevel 1 (
+    echo.
+    echo [错误] Obfuscar 混淆失败，已中止出包。
+    pause
+    exit /b 4
+)
+
+set "OBFUSCATED=%OUT_DIR%\obfuscated"
+if not exist "%OBFUSCATED%\AgentCue.Core.dll" set "OBFUSCATED=%OUT_DIR%\obfuscated\app"
+for %%D in (AgentCue.Core.dll AgentCue.Routers.dll AgentCue.Collectors.dll) do (
+    if not exist "%OBFUSCATED%\%%D" (
+        echo.
+        echo [错误] 混淆输出中缺少 %%D
+        pause
+        exit /b 4
+    )
+    copy /y "%OBFUSCATED%\%%D" "%STAGE_DIR%\%%D" >nul
+    if errorlevel 1 (
+        echo.
+        echo [错误] 无法用混淆后的 %%D 替换暂存目录中的副本。
+        pause
+        exit /b 4
+    )
+)
+if exist "%OUT_DIR%\obfuscated" rmdir /s /q "%OUT_DIR%\obfuscated"
+echo       已替换混淆后的 AgentCue.Core.dll / AgentCue.Routers.dll / AgentCue.Collectors.dll
+
+rem --- 3. 混淆后无窗体冒烟。非 0 立刻中止，不调用 Inno Setup。 ------------
+echo.
+echo [3/4] 正在执行 --smoke-check ...
+"%STAGE_DIR%\AgentCue.App.exe" --smoke-check
+if errorlevel 1 (
+    echo.
+    echo [错误] --smoke-check 返回非 0，已中止出包。
+    if exist "%STAGE_DIR%\smoke-check.log" type "%STAGE_DIR%\smoke-check.log"
+    pause
+    exit /b 5
+)
+if exist "%STAGE_DIR%\smoke-check.log" del /q "%STAGE_DIR%\smoke-check.log" >nul 2>&1
+echo       --smoke-check 退出码 0
+
 call :dir_size "%STAGE_DIR%"
 echo       暂存目录总计：!DIR_SIZE_MB! MB
 
@@ -158,7 +238,7 @@ if not exist "%ISS_FILE%" (
 
 rem --- 3. 探测并调用 Inno Setup 编译器 ------------------------------------
 echo.
-echo [2/3] 正在探测 Inno Setup 编译器 ISCC.exe ...
+echo [4/4] 正在探测 Inno Setup 编译器 ISCC.exe ...
 set "ISCC="
 call :find_iscc
 
@@ -166,7 +246,7 @@ if not defined ISCC goto :no_iscc
 
 echo       已检测到：!ISCC!
 echo.
-echo [3/3] 正在编译安装包 ...
+echo       正在编译安装包 ...
 if exist "%SETUP_FILE%" del /q "%SETUP_FILE%" >nul 2>&1
 
 rem 通过 /D 把版本号传给 .iss，脚本内的 #ifndef 默认值仍作为兜底。
@@ -377,6 +457,32 @@ if !_N1C! NEQ !_N2C! (
 )
 if !_N1D! NEQ !_N2D! (
     if !_N1D! GTR !_N2D! (set "CMP_RESULT=1") else (set "CMP_RESULT=-1")
+)
+exit /b 0
+
+:build_il_assembly
+rem 把单个核心程序集编成不含 ReadyToRun 的纯 IL，并覆盖暂存目录中的同名 DLL。
+rem %1 = 相对 csproj 路径，%2 = 目标框架目录名，%3 = DLL 文件名。
+dotnet build "%~dp0%~1" -c Release -p:PublishReadyToRun=false --no-incremental -v q --nologo
+if errorlevel 1 (
+    echo.
+    echo [错误] 纯 IL 编译失败：%~1
+    pause
+    exit /b 1
+)
+set "IL_DLL=%~dp1bin\Release\%~2\%~3"
+if not exist "!IL_DLL!" (
+    echo.
+    echo [错误] 未找到纯 IL 产物 !IL_DLL!
+    pause
+    exit /b 1
+)
+copy /y "!IL_DLL!" "%STAGE_DIR%\%~3" >nul
+if errorlevel 1 (
+    echo.
+    echo [错误] 无法覆盖暂存目录中的 %~3
+    pause
+    exit /b 1
 )
 exit /b 0
 

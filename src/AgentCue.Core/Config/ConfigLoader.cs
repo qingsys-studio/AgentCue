@@ -48,6 +48,14 @@ public sealed class ConfigLoader
 
         loaded.NotificationKeywords ??= new List<string>();
         loaded.AuthToken ??= string.Empty;
+        loaded.FeedbackEndpoint ??= string.Empty;
+        loaded.UpdateManifestUrl ??= string.Empty;
+        // 旧文件没有 SchemaVersion 时，个别反序列化路径会落到 0。统一抬回当前默认版本。
+        if (loaded.SchemaVersion < 1)
+        {
+            loaded.SchemaVersion = 1;
+        }
+
         return loaded;
     }
 

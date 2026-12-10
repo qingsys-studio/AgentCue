@@ -45,6 +45,12 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     private string _latestSourceId = string.Empty;
     private string _latestChannelLabel = string.Empty;
     private bool _latestIsActionRequired;
+    private bool _hasRunning;
+    private bool _hasCompleted;
+    private int _runningCount;
+    private int _readyCount;
+    private string _collapsedVisualState = CollapsedIdle;
+    private string _pillCaption = string.Empty;
     private string _headerText;
     private string _badgeText = "0";
     private IReadOnlyList<AgentTaskEvent> _lastSnapshot = [];
@@ -123,6 +129,12 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>待确认卡片角标文案（"等待确认" / "Action Required"）。</summary>
     public string ActionRequiredBadge => _l10n.Get("State.ActionRequired");
 
+    /// <summary>执行中卡片角标文案（"执行中" / "Running"）。</summary>
+    public string RunningBadge => _l10n.Get("State.Running");
+
+    /// <summary>收起态空闲语义。优先级低于另外三种任务态。</summary>
+    public const string CollapsedIdle = "idle";
+
     public string LatestTitle
     {
         get => _latestTitle;
@@ -157,14 +169,35 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     /// </summary>
     public bool HasActionRequired => _latestIsActionRequired;
 
+    /// <summary>队列里是否存在已完成（既非待确认、也非执行中）的卡片。</summary>
+    public bool HasCompleted => _hasCompleted;
+
+    /// <summary>队列里是否存在仍在执行的卡片。</summary>
+    public bool HasRunning => _hasRunning;
+
+    /// <summary>执行中卡片数量。</summary>
+    public int RunningCount => _runningCount;
+
+    /// <summary>已完成（非待确认、非执行中）卡片数量。</summary>
+    public int ReadyCount => _readyCount;
+
     /// <summary>
-    /// 收起态胶囊的驱动状态：有待确认 → <c>action-required</c>，否则 <c>completed</c>。
-    /// XAML 用它切换配色与动效；空闲态（PendingCount == 0）由 <see cref="IsPillActive"/> 单独控制，
-    /// 保证"空闲保持克制静默"。
+    /// 收起态综合语义。优先级：ActionRequired &gt; Completed &gt; Running &gt; Idle。
     /// </summary>
-    public string PillStatusKind => _latestIsActionRequired
-        ? AgentTaskKind.ActionRequired
-        : AgentTaskKind.Completed;
+    public string CollapsedVisualState => _collapsedVisualState;
+
+    /// <summary>
+    /// 收起态胶囊主文案。仅有执行中任务时展示数量（如「2 运行中」），其余沿用最新标题。
+    /// </summary>
+    public string PillCaption => _pillCaption;
+
+    /// <summary>
+    /// 收起态胶囊的驱动状态，与 <see cref="CollapsedVisualState"/> 一致；
+    /// 空闲时回落到 completed，避免隐藏胶囊绑到空字符串。
+    /// </summary>
+    public string PillStatusKind => _collapsedVisualState == CollapsedIdle
+        ? AgentTaskKind.Completed
+        : _collapsedVisualState;
 
     /// <summary>胶囊动效是否应当运行：只有确实有任务时才呼吸，空闲态不打扰。</summary>
     public bool IsPillActive => _pendingCount > 0;
@@ -309,6 +342,60 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         return _engine.EnqueueEventAsync(task);
     }
 
+    /// <summary>新手引导使用的本地演示卡片，不经过任何外部钩子。</summary>
+    public Task EnqueueDemoCardAsync()
+    {
+        var sequence = Interlocked.Increment(ref _mockSequence);
+        var task = new AgentTaskEvent(
+            Guid.NewGuid().ToString("N"),
+            "demo",
+            "onboarding:" + Guid.NewGuid().ToString("N"),
+            _l10n.Format("Onboarding.DemoTitle", sequence),
+            _l10n.Get("Onboarding.DemoSubtitle"),
+            AgentTaskState.Completed,
+            DateTimeOffset.Now,
+            "app-window",
+            new Dictionary<string, string>
+            {
+                ["source"] = "demo",
+                ["mock"] = "true"
+            });
+
+        return _engine.EnqueueEventAsync(task);
+    }
+
+    /// <summary>
+    /// 收起态优先级：有待确认最优先，其次已完成，再次执行中，队列为空则空闲。
+    /// </summary>
+    public static string ResolveCollapsedVisualState(
+        bool hasActionRequired,
+        bool hasCompleted,
+        bool hasRunning,
+        int count)
+    {
+        if (count <= 0)
+        {
+            return CollapsedIdle;
+        }
+
+        if (hasActionRequired)
+        {
+            return AgentTaskKind.ActionRequired;
+        }
+
+        if (hasCompleted)
+        {
+            return AgentTaskKind.Completed;
+        }
+
+        if (hasRunning)
+        {
+            return AgentTaskKind.Running;
+        }
+
+        return CollapsedIdle;
+    }
+
     public void Dispose()
     {
         _engine.QueueChanged -= OnQueueChanged;
@@ -339,10 +426,12 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(PillHint));
         OnPropertyChanged(nameof(CardDefaultSubtitle));
         OnPropertyChanged(nameof(ActionRequiredBadge));
+        OnPropertyChanged(nameof(RunningBadge));
         OnPropertyChanged(nameof(HasActionRequired));
+        RefreshPillCaption();
 
         Tasks.Clear();
-        foreach (var item in snapshot)
+        foreach (var item in OrderForDisplay(snapshot))
         {
             Tasks.Add(item);
         }
@@ -380,7 +469,7 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     {
         _lastSnapshot = items.ToArray();
         Tasks.Clear();
-        foreach (var item in items)
+        foreach (var item in OrderForDisplay(items))
         {
             Tasks.Add(item);
         }
@@ -391,15 +480,54 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         LatestSourceId = latest?.SourceId ?? string.Empty;
         LatestChannelLabel = ChannelLabel(LatestSourceId);
 
-        // 只要队列里有任意一条待确认，收起态就应当提示——否则"完成"压在"等确认"之上时用户毫无感知。
         var hasActionRequired = items.Any(item => item.IsActionRequired);
+        var hasRunning = items.Any(item => item.IsRunning);
+        var hasCompleted = items.Any(item => !item.IsActionRequired && !item.IsRunning);
+        var runningCount = items.Count(item => item.IsRunning);
+        var readyCount = items.Count(item => !item.IsActionRequired && !item.IsRunning);
+        var collapsed = ResolveCollapsedVisualState(hasActionRequired, hasCompleted, hasRunning, items.Count);
+
         if (SetField(ref _latestIsActionRequired, hasActionRequired, nameof(LatestIsActionRequired)))
         {
             OnPropertyChanged(nameof(HasActionRequired));
+        }
+
+        SetField(ref _hasRunning, hasRunning, nameof(HasRunning));
+        SetField(ref _hasCompleted, hasCompleted, nameof(HasCompleted));
+        SetField(ref _runningCount, runningCount, nameof(RunningCount));
+        SetField(ref _readyCount, readyCount, nameof(ReadyCount));
+        if (SetField(ref _collapsedVisualState, collapsed, nameof(CollapsedVisualState)))
+        {
             OnPropertyChanged(nameof(PillStatusKind));
         }
 
+        RefreshPillCaption();
         VisualState = AfterQueueChanged(VisualState, items.Count);
+    }
+
+    private static int DisplayRank(AgentTaskEvent item)
+    {
+        if (item.IsActionRequired)
+        {
+            return 0;
+        }
+
+        return item.IsRunning ? 2 : 1;
+    }
+
+    private static IEnumerable<AgentTaskEvent> OrderForDisplay(IReadOnlyList<AgentTaskEvent> items)
+    {
+        return items
+            .OrderBy(DisplayRank)
+            .ThenByDescending(item => item.Timestamp);
+    }
+
+    private void RefreshPillCaption()
+    {
+        var caption = _collapsedVisualState == AgentTaskKind.Running
+            ? _l10n.Format("Island.RunningCount", _runningCount)
+            : _latestTitle;
+        SetField(ref _pillCaption, caption, nameof(PillCaption));
     }
 
     private void SetVisualState(IslandVisualState value)

@@ -144,6 +144,21 @@
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                           Padding="16,0,16,0">
                 <StackPanel>
+                    <Border Background="#33FF9F1C" CornerRadius="8" Margin="0,0,0,12">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="3"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Background="#FFFF9F1C" CornerRadius="8,0,0,8"/>
+                            <StackPanel Grid.Column="1" Margin="12,10">
+                                <TextBlock x:Name="CapabilityHeadingText" Foreground="#FFFFD166"
+                                           FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                <TextBlock x:Name="CapabilityNoticeText" TextWrapping="Wrap"
+                                           FontWeight="SemiBold" Foreground="#FFFFD166" FontSize="12.5"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
                     <ItemsControl ItemsSource="{Binding Sections}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>

@@ -9,6 +9,7 @@ using AgentCue.App.Converters;
 using AgentCue.App.Interop;
 using AgentCue.App.Services;
 using AgentCue.App.ViewModels;
+using AgentCue.Core.Models;
 using Microsoft.Win32;
 
 namespace AgentCue.App;
@@ -21,6 +22,7 @@ public partial class MainWindow : Window
     private bool _suppressCollapse;
     private Storyboard? _idleBarStoryboard;
     private Storyboard? _pillStoryboard;
+    private string? _pillStoryboardKey;
 
     public MainWindow(IslandViewModel viewModel)
     {
@@ -126,8 +128,10 @@ public partial class MainWindow : Window
     {
         // 胶囊状态/忙碌度变化：刷新发光色与动效启停。
         if (e.PropertyName is nameof(IslandViewModel.HasActionRequired)
+            or nameof(IslandViewModel.HasRunning)
             or nameof(IslandViewModel.IsPillActive)
-            or nameof(IslandViewModel.PillStatusKind))
+            or nameof(IslandViewModel.PillStatusKind)
+            or nameof(IslandViewModel.CollapsedVisualState))
         {
             ApplyPillStatus();
             StartPillAnimation();
@@ -206,10 +210,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        var color = _viewModel.HasActionRequired
-            ? CardAccentBrushConverter.ActionRequiredColor
-            : CardAccentBrushConverter.CompletedColor;
-        PillChromeGlow.Color = color;
+        PillChromeGlow.Color = _viewModel.CollapsedVisualState switch
+        {
+            AgentTaskKind.ActionRequired => CardAccentBrushConverter.ActionRequiredColor,
+            AgentTaskKind.Running => CardAccentBrushConverter.RunningColor,
+            _ => CardAccentBrushConverter.CompletedColor
+        };
     }
 
     /// <summary>
@@ -229,24 +235,45 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_pillStoryboard is not null)
+        var key = PillStoryboardKey(_viewModel.CollapsedVisualState);
+        if (key is null)
+        {
+            StopPillAnimation();
+            return;
+        }
+
+        if (_pillStoryboard is not null && _pillStoryboardKey == key)
         {
             return;
         }
 
-        if (TryFindResource("PillBreatheStoryboard") is not Storyboard storyboard)
+        StopPillAnimation();
+        if (TryFindResource(key) is not Storyboard storyboard)
         {
             return;
         }
 
         _pillStoryboard = storyboard;
+        _pillStoryboardKey = key;
         storyboard.Begin(this, isControllable: true);
+    }
+
+    private static string? PillStoryboardKey(string collapsedState)
+    {
+        return collapsedState switch
+        {
+            AgentTaskKind.ActionRequired => IslandPillAnimationSpec.ActionRequiredStoryboardKey,
+            AgentTaskKind.Running => IslandPillAnimationSpec.RunningStoryboardKey,
+            AgentTaskKind.Completed => IslandPillAnimationSpec.CompletedStoryboardKey,
+            _ => null
+        };
     }
 
     private void StopPillAnimation()
     {
         _pillStoryboard?.Stop(this);
         _pillStoryboard = null;
+        _pillStoryboardKey = null;
     }
 
     /// <summary>

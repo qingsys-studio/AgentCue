@@ -66,6 +66,8 @@ public partial class SetupGuideWindow : Window
         RecheckButton.Content = viewModel.RecheckText;
         OpenSettingsButton.Content = viewModel.OpenWindowsSettingsText;
         FooterText.Text = viewModel.FooterText;
+        CapabilityHeadingText.Text = _l10n.Get("Setup.CapabilityHeading");
+        CapabilityNoticeText.Text = _l10n.Get("Onboarding.CapabilityNotice");
     }
 
     private void OnLanguageChanged()

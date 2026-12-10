@@ -56,12 +56,14 @@ public static class EmitCommandHandler
             {
                 var uri = new Uri(
                     "http://127.0.0.1:" + rules.HttpPort.ToString(CultureInfo.InvariantCulture) + "/api/events");
+                var body = new StringContent(payload.ToJsonString(), Encoding.UTF8);
+                body.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json")
+                {
+                    CharSet = "utf-8"
+                };
                 using var request = new HttpRequestMessage(HttpMethod.Post, uri)
                 {
-                    Content = new StringContent(
-                        payload.ToJsonString(),
-                        Encoding.UTF8,
-                        "application/json")
+                    Content = body
                 };
                 request.Headers.TryAddWithoutValidation("X-AgentCue-Token", rules.AuthToken);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
@@ -81,6 +83,21 @@ public static class EmitCommandHandler
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// 按 UTF-8 读取标准输入。钩子 JSON 是 UTF-8，不能用控制台默认代码页（中文 Windows 上是 GBK）。
+    /// </summary>
+    public static string ReadUtf8(Stream input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        using var reader = new StreamReader(
+            input,
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            detectEncodingFromByteOrderMarks: true,
+            bufferSize: 1024,
+            leaveOpen: true);
+        return reader.ReadToEnd();
     }
 
     public static JsonObject? BuildPayload(IReadOnlyList<string> args, string? inputJson)
@@ -120,8 +137,8 @@ public static class EmitCommandHandler
         var kind = ResolveKind(options);
         if (string.IsNullOrWhiteSpace(title))
         {
-            // 待确认事件不能报"任务已完成"，否则卡片上会出现自相矛盾的文案。
-            title = AgentTaskKind.IsActionRequired(kind) ? "等待确认" : "任务已完成";
+            // 执行中 / 待确认都不能谎报"任务已完成"，否则卡片文案自相矛盾。
+            title = DefaultTitleForKind(kind);
         }
 
         var session = ExtractSession(stdin);
@@ -139,7 +156,7 @@ public static class EmitCommandHandler
             ["ContextKey"] = contextKey,
             ["Title"] = title,
             ["Subtitle"] = subtitle,
-            ["State"] = "Completed",
+            ["State"] = AgentTaskKind.IsRunning(kind) ? "Running" : "Completed",
             ["Kind"] = kind,
             ["RouteType"] = route,
             ["Timestamp"] = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
@@ -165,7 +182,7 @@ public static class EmitCommandHandler
     }
 
     /// <summary>
-    /// 解析 <c>--kind</c>：只接受 <c>completed</c> / <c>action-required</c>，
+    /// 解析 <c>--kind</c>：接受 <c>running</c> / <c>completed</c> / <c>action-required</c>，
     /// 缺省、空白或任何非法值一律回落为 <c>completed</c>。
     /// 外部编辑器写错参数时不能让整条提醒失效，因此这里不抛异常也不报错。
     /// </summary>
@@ -173,6 +190,34 @@ public static class EmitCommandHandler
     {
         ArgumentNullException.ThrowIfNull(options);
         return AgentTaskKind.Normalize(options.GetValueOrDefault("kind"));
+    }
+
+    /// <summary>
+    /// 未传 <c>--title</c> 时的默认标题。
+    /// running 走本地化（中文「任务执行中」/ 英文 "Task Running"），且绝不回落到「任务已完成」。
+    /// 这里新建一份不落盘的本地化服务，避免 <c>--emit</c> 子进程碰真实配置目录。
+    /// </summary>
+    private static string DefaultTitleForKind(string kind)
+    {
+        if (AgentTaskKind.IsRunning(kind))
+        {
+            return LocalizedDefault("Emit.RunningTitle");
+        }
+
+        if (AgentTaskKind.IsActionRequired(kind))
+        {
+            return "等待确认";
+        }
+
+        return LocalizedDefault("Emit.CompletedTitle");
+    }
+
+    /// <summary>取一条不落盘的本地化默认标题。中文 / 英文跟随当前 UI 文化。</summary>
+    private static string LocalizedDefault(string key)
+    {
+        var hint = CultureInfo.CurrentUICulture.Name;
+        var localization = new LocalizationService("auto", persist: null, regionHint: () => hint);
+        return localization.Get(key);
     }
 
     /// <summary>把终端上下文写入路由参数。缺失字段一律不写，避免污染路由层判定。</summary>
@@ -305,13 +350,24 @@ public static class EmitCommandHandler
         if (!string.IsNullOrWhiteSpace(workspace))
         {
             var leaf = Path.GetFileName(workspace.TrimEnd('\\', '/'));
-            if (!string.IsNullOrWhiteSpace(leaf))
+            // .claude / .cursor 等是工具自己的配置目录，不是工程名。
+            // 没有提示词时交回默认标题，避免灵动岛上出现「.claude」。
+            if (!string.IsNullOrWhiteSpace(leaf) && !IsHiddenConfigDirectoryName(leaf))
             {
                 return leaf;
             }
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// 以点号开头的隐藏目录不能当作任务标题。
+    /// 覆盖 <c>.claude</c>、<c>.cursor</c>、<c>.codex</c>、<c>.opencode</c>、<c>.config</c>、<c>.git</c>。
+    /// </summary>
+    internal static bool IsHiddenConfigDirectoryName(string name)
+    {
+        return name.Trim().StartsWith('.');
     }
 
     private static RulesConfig LoadRules(string rulesFilePath)

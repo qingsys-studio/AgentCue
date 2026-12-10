@@ -12,17 +12,28 @@ namespace AgentCue.Core.Engine;
 /// 同一会话在秒级内可能由"完成"翻转为"等待确认"，那是同一件事的最新状态，
 /// 必须允许更新而不是各留一张卡片。
 /// </para>
+/// <para>
+/// <c>running</c> 按 <c>SourceId + ContextKey</c> 维持一张进行中卡片，
+/// 后续的完成或待确认会原地翻转它；滞留过久的 running 卡片由 TTL 清理。
+/// </para>
 /// </summary>
 public sealed class TaskQueueEngine
 {
     public static readonly TimeSpan DefaultDebounceWindow = TimeSpan.FromMilliseconds(3000);
 
+    /// <summary>running 卡片的默认存活时间。超过该时长仍无人翻转，视为僵尸并移除。</summary>
+    public static readonly TimeSpan DefaultRunningTtl = TimeSpan.FromMinutes(30);
+
     private readonly IQueueStore _store;
     private readonly TimeSpan _debounceWindow;
+    private readonly Func<DateTimeOffset> _clock;
     private readonly List<AgentTaskEvent> _items = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public TaskQueueEngine(IQueueStore store, TimeSpan? debounceWindow = null)
+    public TaskQueueEngine(
+        IQueueStore store,
+        TimeSpan? debounceWindow = null,
+        Func<DateTimeOffset>? clock = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         if (debounceWindow < TimeSpan.Zero)
@@ -32,10 +43,11 @@ public sealed class TaskQueueEngine
 
         _store = store;
         _debounceWindow = debounceWindow ?? DefaultDebounceWindow;
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
 
-    public TaskQueueEngine(IQueueStore store, RulesConfig rules)
-        : this(store, TimeSpan.FromMilliseconds(RequireRules(rules).DebounceMilliseconds))
+    public TaskQueueEngine(IQueueStore store, RulesConfig rules, Func<DateTimeOffset>? clock = null)
+        : this(store, TimeSpan.FromMilliseconds(RequireRules(rules).DebounceMilliseconds), clock)
     {
     }
 
@@ -132,6 +144,42 @@ public sealed class TaskQueueEngine
         RaiseChanged(snapshot);
     }
 
+    /// <summary>
+    /// 移除滞留超过 <paramref name="maxAge"/> 的 running 卡片。
+    /// completed 与 action-required 一律保留。没有可清理项时不写盘、不发变更。
+    /// </summary>
+    public async Task PruneStaleRunning(TimeSpan maxAge, CancellationToken ct = default)
+    {
+        if (maxAge < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxAge));
+        }
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        IReadOnlyList<AgentTaskEvent>? snapshot = null;
+        try
+        {
+            var now = _clock();
+            if (!_items.Exists(item => IsStaleRunning(item, now, maxAge)))
+            {
+                return;
+            }
+
+            snapshot = await CommitAsync(
+                () => _items.RemoveAll(item => IsStaleRunning(item, now, maxAge)),
+                ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        if (snapshot is not null)
+        {
+            RaiseChanged(snapshot);
+        }
+    }
+
     public IReadOnlyList<AgentTaskEvent> GetSnapshot()
     {
         _gate.Wait();
@@ -184,22 +232,60 @@ public sealed class TaskQueueEngine
     /// </summary>
     private void ApplyEnqueue(AgentTaskEvent evt)
     {
-        if (evt.State == AgentTaskState.Completed)
+        // 同一会话（ContextKey + 非空 Subtitle）跨来源、跨状态只留一张卡。
+        // running 不能只按 SourceId 分桶，否则 Cursor 与 Claude 会各留一条并一起翻转。
+        var sameTask = FindSameTaskIndex(evt);
+        if (sameTask >= 0)
         {
-            // 1) 同一任务身份：只保留一张，内容跟随最新上报（含来源、标题、Kind、载荷）。
-            var sameTask = FindSameTaskIndex(evt);
-            if (sameTask >= 0)
+            if (evt.Timestamp >= _items[sameTask].Timestamp)
             {
-                if (evt.Timestamp >= _items[sameTask].Timestamp)
+                _items[sameTask] = MergeEvent(_items[sameTask], evt);
+            }
+
+            return;
+        }
+
+        // 没有会话 UUID 时，3 秒内的跨源 running 仍可能是同一次提交：
+        // Cursor 与 Claude 会各报一条，其中一条标题常回落成「任务执行中」。
+        if (evt.IsRunning)
+        {
+            var crossSource = FindRecentCrossSourceRunningIndex(evt);
+            if (crossSource >= 0)
+            {
+                if (evt.Timestamp >= _items[crossSource].Timestamp)
                 {
-                    _items[sameTask] = MergeEvent(_items[sameTask], evt);
+                    _items[crossSource] = MergeCrossSourceRunning(_items[crossSource], evt);
                 }
 
-                // 已有更新的同任务卡片时，这条只是迟到的旧事件：丢弃，不再新增重复项。
+                return;
+            }
+        }
+
+        // 没有会话标识时，running 仍按同来源 + ContextKey 重置，避免长任务被 TTL 误删。
+        if (evt.IsRunning)
+        {
+            var runningIndex = FindLatestRunningIndex(evt.SourceId, evt.ContextKey);
+            if (runningIndex >= 0)
+            {
+                _items[runningIndex] = MergeEvent(_items[runningIndex], evt);
                 return;
             }
 
-            // 2) 回退：按"同来源 + 同 ContextKey + 防抖窗口"合并，用于没有会话标识的载荷
+            _items.Add(evt);
+            return;
+        }
+
+        // 进行中的卡片收到完成或待确认时原地翻转，不受防抖窗口限制。
+        var activeIndex = FindLatestRunningIndex(evt.SourceId, evt.ContextKey);
+        if (activeIndex >= 0)
+        {
+            _items[activeIndex] = MergeEvent(_items[activeIndex], evt);
+            return;
+        }
+
+        if (evt.State == AgentTaskState.Completed)
+        {
+            // 回退：按"同来源 + 同 ContextKey + 防抖窗口"合并，用于没有会话标识的载荷
             //    （浏览器 Toast 等），以及旧版本只带 Title 的钩子事件。
             //    但若双方都有会话标识且不同，说明是同一工作区里的**另一个并行会话**，
             //    那是并行的另一件事，绝不能被时间窗误并成一张。
@@ -235,17 +321,38 @@ public sealed class TaskQueueEngine
     /// </summary>
     private static AgentTaskEvent MergeEvent(AgentTaskEvent existing, AgentTaskEvent incoming)
     {
-        if (RoutePrecision(incoming.RouteType) < RoutePrecision(existing.RouteType))
-        {
-            // 保留更精确的路由与载荷，其余字段跟随最新事件。
-            return incoming with
+        var merged = RoutePrecision(incoming.RouteType) < RoutePrecision(existing.RouteType)
+            ? incoming with
             {
                 RouteType = existing.RouteType,
                 RoutePayload = new Dictionary<string, string>(existing.RoutePayload)
-            };
+            }
+            : incoming;
+
+        if (SourcePriority(merged.SourceId) < SourcePriority(existing.SourceId))
+        {
+            merged = merged with { SourceId = existing.SourceId };
         }
 
-        return incoming;
+        return merged;
+    }
+
+    /// <summary>
+    /// 跨源合并时来源徽标的优先级。数值越大越该留在卡片上。
+    /// Cursor 的 workspace 钩子比随后到达的 Claude terminal 钩子更能代表用户正在看的窗口。
+    /// </summary>
+    private static int SourcePriority(string? sourceId)
+    {
+        return (sourceId ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "cursor" => 60,
+            "opencode" => 50,
+            "codex" => 40,
+            "workbuddy" => 30,
+            "claude" => 20,
+            "chrome" or "msedge" or "edge" or "web" => 10,
+            _ => 0
+        };
     }
 
     /// <summary>
@@ -286,6 +393,7 @@ public sealed class TaskQueueEngine
 
     /// <summary>
     /// 找到"同一任务"的已存在卡片：<c>ContextKey</c> 与 <c>Subtitle</c>（会话标识）都相同。
+    /// 不看来源，也不看 running / completed，避免同一会话先各留一张进行中卡片再分别翻转。
     /// <para>
     /// 二者缺一不可：只有 <c>ContextKey</c>（工作区）会把同一工作区里的不同会话误并成一条；
     /// 缺 <c>Subtitle</c> 则无从判断任务身份，交给防抖窗口处理。
@@ -303,8 +411,7 @@ public sealed class TaskQueueEngine
         for (var i = 0; i < _items.Count; i++)
         {
             var item = _items[i];
-            if (item.State != AgentTaskState.Completed
-                || !string.Equals(item.ContextKey, evt.ContextKey, StringComparison.Ordinal)
+            if (!string.Equals(item.ContextKey, evt.ContextKey, StringComparison.Ordinal)
                 || !string.Equals(item.Subtitle, evt.Subtitle, StringComparison.Ordinal))
             {
                 continue;
@@ -318,6 +425,141 @@ public sealed class TaskQueueEngine
         }
 
         return index;
+    }
+
+    /// <summary>
+    /// 无会话 UUID 的跨源 running 兜底：3 秒窗口内，工作区相同，或任一方是通用回退标题
+    /// （「任务执行中」/ "Task Running"，以及 <c>.claude</c> 这类隐藏配置目录名）。
+    /// 不同来源、不同工程、且两边都有明确标题时保持分开。
+    /// </summary>
+    private int FindRecentCrossSourceRunningIndex(AgentTaskEvent evt)
+    {
+        var index = -1;
+        var best = DateTimeOffset.MinValue;
+        for (var i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            if (!item.IsRunning
+                || string.Equals(item.SourceId, evt.SourceId, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var delta = evt.Timestamp - item.Timestamp;
+            if (delta < TimeSpan.Zero || delta >= _debounceWindow)
+            {
+                continue;
+            }
+
+            if (!SameWorkspace(item, evt)
+                && !IsGenericFallbackTitle(item.Title)
+                && !IsGenericFallbackTitle(evt.Title))
+            {
+                continue;
+            }
+
+            if (index < 0 || item.Timestamp >= best)
+            {
+                best = item.Timestamp;
+                index = i;
+            }
+        }
+
+        return index;
+    }
+
+    /// <summary>
+    /// 跨源 running 合并：路由与来源走既有优先级；后到的低优先级事件不得改写工程身份，
+    /// 通用回退标题也不得盖掉已经有的工程名。
+    /// </summary>
+    private static AgentTaskEvent MergeCrossSourceRunning(AgentTaskEvent existing, AgentTaskEvent incoming)
+    {
+        var merged = MergeEvent(existing, incoming);
+        if (SourcePriority(incoming.SourceId) < SourcePriority(existing.SourceId))
+        {
+            merged = merged with { ContextKey = existing.ContextKey };
+        }
+
+        if (IsGenericFallbackTitle(merged.Title) && !IsGenericFallbackTitle(existing.Title))
+        {
+            merged = merged with { Title = existing.Title };
+        }
+
+        return merged;
+    }
+
+    private static bool SameWorkspace(AgentTaskEvent left, AgentTaskEvent right)
+    {
+        if (!string.IsNullOrWhiteSpace(left.ContextKey)
+            && string.Equals(left.ContextKey, right.ContextKey, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var leftPath = WorkspacePath(left);
+        var rightPath = WorkspacePath(right);
+        return leftPath is not null
+            && rightPath is not null
+            && string.Equals(leftPath, rightPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? WorkspacePath(AgentTaskEvent evt)
+    {
+        if (evt.RoutePayload.TryGetValue("workspacePath", out var path) && !string.IsNullOrWhiteSpace(path))
+        {
+            return path.Trim().TrimEnd('\\', '/');
+        }
+
+        return null;
+    }
+
+    private static bool IsGenericFallbackTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return false;
+        }
+
+        var text = title.Trim();
+        if (text.StartsWith('.'))
+        {
+            return true;
+        }
+
+        return text.Equals("任务执行中", StringComparison.Ordinal)
+            || text.Equals("Task Running", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 找到同 <c>SourceId + ContextKey</c> 的最近一条 running 卡片。
+    /// </summary>
+    private int FindLatestRunningIndex(string sourceId, string contextKey)
+    {
+        var index = -1;
+        var best = DateTimeOffset.MinValue;
+        for (var i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            if (!item.IsRunning
+                || !string.Equals(item.SourceId, sourceId, StringComparison.Ordinal)
+                || !string.Equals(item.ContextKey, contextKey, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (index < 0 || item.Timestamp >= best)
+            {
+                best = item.Timestamp;
+                index = i;
+            }
+        }
+
+        return index;
+    }
+
+    private static bool IsStaleRunning(AgentTaskEvent item, DateTimeOffset now, TimeSpan maxAge)
+    {
+        return item.IsRunning && now - item.Timestamp > maxAge;
     }
 
     /// <summary>
@@ -370,7 +612,7 @@ public sealed class TaskQueueEngine
             ? new Dictionary<string, string>()
             : new Dictionary<string, string>(evt.RoutePayload);
         // Kind 归一化放在唯一的复制入口：任何来源（CLI / HTTP / 旧快照）的
-        // 非法或缺失取值都会在这里收敛为两个合法值之一。
+        // 非法或缺失取值都会在这里收敛为三个合法值之一。
         return evt with { RoutePayload = payload, Kind = AgentTaskKind.Normalize(evt.Kind) };
     }
 

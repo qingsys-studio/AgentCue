@@ -39,8 +39,8 @@ if defined PREV_VERSION (
     call :bump_version "!PREV_VERSION!"
     set "SUGGESTED_VERSION=!BUMPED_VERSION!"
 ) else (
-    rem 从未出过包：从零开始。
-    set "SUGGESTED_VERSION=0.0.1"
+    rem 从未出过包：与 csproj、安装脚本的当前版本保持一致。
+    set "SUGGESTED_VERSION=0.0.7"
 )
 
 echo.
@@ -403,7 +403,7 @@ rem 把 "1.2.3" 自增成 "1.2.4"；四段式则自增最后一段（1.2.3.4 -^>
 rem 结果写入 BUMPED_VERSION。
 rem for 的循环变量必须用字母（如 A/B/C），不能用数字：
 rem 数字形式会被 cmd 当成批处理的位置参数，行为不可靠。
-set "BUMPED_VERSION=0.0.1"
+set "BUMPED_VERSION=0.0.7"
 set "_A="
 set "_B="
 set "_C="

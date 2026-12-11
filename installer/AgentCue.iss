@@ -21,10 +21,10 @@
 ;   ISCC.exe /DAppVersion=0.1.2 /DVersionInfoVersion=0.1.2.0 installer\AgentCue.iss
 ; 未传入时回落到这里的默认值（仓库单一事实来源）。
 #ifndef AppVersion
-  #define AppVersion "0.0.1"
+  #define AppVersion "0.0.7"
 #endif
 #ifndef VersionInfoVersion
-  #define VersionInfoVersion "0.0.1.0"
+  #define VersionInfoVersion "0.0.7.0"
 #endif
 #define AppPublisher "AgentCue"
 #define AppExeName "AgentCue.App.exe"

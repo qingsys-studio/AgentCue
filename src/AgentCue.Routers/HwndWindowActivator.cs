@@ -3,6 +3,10 @@ using AgentCue.Core.Abstractions;
 
 namespace AgentCue.Routers;
 
+/// <summary>
+/// 句柄路由。载荷键 <c>hwnd</c> 为十进制或 <c>0x</c> 十六进制。
+/// 激活与 <see cref="AppWindowActivator"/> 一样走 <see cref="Win32Native.TryRestoreAndForeground"/>。
+/// </summary>
 public sealed class HwndWindowActivator : ITargetActivator
 {
     public bool CanHandle(string routeType)

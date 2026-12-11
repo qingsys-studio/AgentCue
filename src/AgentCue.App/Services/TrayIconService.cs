@@ -140,6 +140,7 @@ internal sealed class TrayIconService : IDisposable
 
             _window.ToggleIslandVisibility();
         }));
+        menu.Items.Add(CreateMenuItem(MenuKeys.ResetIslandPosition, (_, _) => _window.ResetIslandPosition()));
         menu.Items.Add(CreateMenuItem(MenuKeys.EnvironmentCheck, (_, _) => OpenSetupGuide()));
         menu.Items.Add(CreateMenuItem(MenuKeys.QuickStart, (_, _) =>
         {
@@ -257,6 +258,7 @@ internal sealed class TrayIconService : IDisposable
         var label = key switch
         {
             MenuKeys.ToggleIsland => _l10n.Get("Tray.ToggleIsland"),
+            MenuKeys.ResetIslandPosition => _l10n.Get("Tray.ResetIslandPosition"),
             MenuKeys.EnvironmentCheck => _l10n.Get("Tray.EnvironmentCheck"),
             MenuKeys.QuickStart => _l10n.Get("Tray.QuickStart"),
             MenuKeys.ClearAll => _l10n.Get("Tray.ClearAll"),
@@ -278,6 +280,7 @@ internal sealed class TrayIconService : IDisposable
     private static class MenuKeys
     {
         public const string ToggleIsland = "menu.toggle-island";
+        public const string ResetIslandPosition = "menu.reset-island-position";
         public const string EnvironmentCheck = "menu.environment-check";
         public const string QuickStart = "menu.quick-start";
         public const string ClearAll = "menu.clear-all";

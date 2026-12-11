@@ -15,6 +15,7 @@ public class SourceBadgeConverterTests
     [InlineData("opencode", "OpenCode")]
     [InlineData("codex", "Codex")]
     [InlineData("workbuddy", "WorkBuddy")]
+    [InlineData("antigravity", "Antigravity")]
     public void KnownSources_UseShortLabels(string sourceId, string expected)
     {
         var evt = Event(sourceId, null);
@@ -47,6 +48,7 @@ public class SourceBadgeConverterTests
         var workbuddy = Stroke(brush, Event("workbuddy", null));
         var opencode = Stroke(brush, Event("opencode", null));
         var codex = Stroke(brush, Event("codex", null));
+        var antigravity = Stroke(brush, Event("antigravity", null));
 
         Assert.Equal(Color.FromRgb(0xA5, 0xB4, 0xFC), cursor);
         Assert.Equal(Color.FromRgb(0xFB, 0x92, 0x3C), claude);
@@ -54,7 +56,10 @@ public class SourceBadgeConverterTests
         Assert.Equal(Color.FromRgb(0x34, 0xD3, 0x99), workbuddy);
         Assert.Equal(Color.FromRgb(0x81, 0x8C, 0xF8), opencode);
         Assert.Equal(Color.FromRgb(0xF4, 0x72, 0xB6), codex);
+        Assert.Equal(Color.FromRgb(0xE8, 0x79, 0xF9), antigravity);
         Assert.NotEqual(cursor, claude);
+        Assert.NotEqual(codex, antigravity);
+        Assert.NotEqual(opencode, antigravity);
         Assert.NotEqual(web, workbuddy);
 
         var fill = Assert.IsType<SolidColorBrush>(brush.Convert(Event("cursor", null), typeof(Brush), null, CultureInfo.InvariantCulture));

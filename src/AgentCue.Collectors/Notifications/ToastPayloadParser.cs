@@ -127,6 +127,7 @@ public sealed class ToastPayloadParser
     private static readonly Dictionary<string, string> ClientHints = new(StringComparer.OrdinalIgnoreCase)
     {
         ["workbuddy"] = "WorkBuddy",
+        ["antigravity"] = "Antigravity",
         ["deepseek"] = "DeepSeek",
         ["cursor"] = "Cursor",
         ["codex"] = "Codex",
@@ -172,7 +173,46 @@ public sealed class ToastPayloadParser
         ("gemini", "gemini")
     ];
 
+    /// <summary>
+    /// 始终参与匹配的客户端标记。即使用户的 <c>rules.json</c> 还是旧词表，
+    /// 应用标识里出现这些名字也要收进来。
+    /// </summary>
+    private static readonly string[] BuiltInClientKeywords = ["antigravity"];
+
     private readonly List<string> _keywords;
+
+    /// <summary>把内置客户端标记并进调用方词表，已有项不重复添加。</summary>
+    public static IReadOnlyList<string> MergeKnownClients(IEnumerable<string>? keywords)
+    {
+        var merged = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (keywords is not null)
+        {
+            foreach (var keyword in keywords)
+            {
+                if (string.IsNullOrWhiteSpace(keyword))
+                {
+                    continue;
+                }
+
+                var trimmed = keyword.Trim();
+                if (seen.Add(trimmed))
+                {
+                    merged.Add(trimmed);
+                }
+            }
+        }
+
+        foreach (var builtIn in BuiltInClientKeywords)
+        {
+            if (seen.Add(builtIn))
+            {
+                merged.Add(builtIn);
+            }
+        }
+
+        return merged;
+    }
 
     public ToastPayloadParser(IEnumerable<string>? keywords = null)
     {
@@ -615,6 +655,14 @@ public sealed class ToastPayloadParser
         }
 
         foreach (var keyword in _keywords)
+        {
+            if (haystack.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            {
+                return keyword;
+            }
+        }
+
+        foreach (var keyword in BuiltInClientKeywords)
         {
             if (haystack.Contains(keyword, StringComparison.OrdinalIgnoreCase))
             {

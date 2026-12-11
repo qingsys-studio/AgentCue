@@ -64,6 +64,7 @@ public sealed class AppWindowActivator : ITargetActivator
         ["vivaldi"] = "vivaldi",
         ["opera"] = "opera",
         ["workbuddy"] = "WorkBuddy",
+        ["antigravity"] = "Antigravity",
         ["deepseek"] = "DeepSeek",
         ["cursor"] = "Cursor",
         ["codex"] = "Codex",
@@ -93,6 +94,9 @@ public sealed class AppWindowActivator : ITargetActivator
         TimeSpan? restoreSettleDelay = null)
     {
         EnumerateWindows = enumerateWindows ?? EnumerateRealWindows;
+        // HWND 与进程名两条激活路径共用同一套前台唤醒：
+        // IsWindow 校验 → 最小化则 SW_RESTORE → 当前线程临时 AttachThreadInput
+        // 到前台线程与目标线程 → BringWindowToTop + SetForegroundWindow → 分离。
         ActivateWindow = activate ?? Win32Native.TryRestoreAndForeground;
         LaunchUri = launchUri ?? LaunchUriWithShell;
         TabSwitcher = tabSwitcher;

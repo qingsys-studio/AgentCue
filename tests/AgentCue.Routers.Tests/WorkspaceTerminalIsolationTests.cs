@@ -214,4 +214,109 @@ public class WorkspaceTerminalIsolationTests
 
         Assert.Equal(notepad, hwnd);
     }
+
+    [Fact]
+    public void AntigravitySource_PrefersAntigravity_AndNeverATerminal()
+    {
+        var terminal = new IntPtr(11);
+        var antigravity = new IntPtr(22);
+        var payload = new Dictionary<string, string>
+        {
+            ["workspacePath"] = WorkspacePath,
+            ["windowHint"] = "powershell",
+            ["sourceId"] = "antigravity"
+        };
+
+        var matched = WorkspaceWindowActivator.SelectWindow(
+            [
+                new DesktopWindow(terminal, "ProjectA - Windows PowerShell", "powershell"),
+                new DesktopWindow(antigravity, "index.ts - ProjectA - Antigravity", "Antigravity")
+            ],
+            payload);
+
+        Assert.Equal(antigravity, matched);
+
+        var fallback = WorkspaceWindowActivator.SelectWindow(
+            [
+                new DesktopWindow(terminal, "docs - ProjectA - powershell", "powershell"),
+                new DesktopWindow(antigravity, "Welcome", "Antigravity")
+            ],
+            payload);
+
+        Assert.Equal(antigravity, fallback);
+
+        var none = WorkspaceWindowActivator.SelectWindow(
+            [new DesktopWindow(terminal, "ProjectA", "powershell")],
+            payload);
+        Assert.Equal(IntPtr.Zero, none);
+    }
+
+    [Fact]
+    public void CursorWorkspace_StillRejectsEveryTerminalProcess()
+    {
+        var cursor = new IntPtr(22);
+        var hwnd = WorkspaceWindowActivator.SelectWindow(
+            [
+                new DesktopWindow(new IntPtr(11), "ProjectA", "WindowsTerminal"),
+                new DesktopWindow(new IntPtr(12), "ProjectA", "pwsh"),
+                new DesktopWindow(new IntPtr(13), "ProjectA", "powershell"),
+                new DesktopWindow(new IntPtr(14), "ProjectA", "cmd"),
+                new DesktopWindow(cursor, "index.ts - ProjectA - Cursor", "Cursor")
+            ],
+            CursorPayload(),
+            "workspace");
+
+        Assert.Equal(cursor, hwnd);
+    }
+
+    [Fact]
+    public void TerminalRoute_ClaudeSource_MatchesWindowsTerminal()
+    {
+        var terminal = new IntPtr(77);
+        var hwnd = WorkspaceWindowActivator.SelectWindow(
+            [
+                new DesktopWindow(new IntPtr(11), "026-AgentCue", "notepad"),
+                new DesktopWindow(terminal, "026-AgentCue - Windows Terminal", "WindowsTerminal")
+            ],
+            new Dictionary<string, string>
+            {
+                ["workspacePath"] = @"D:\src\026-AgentCue",
+                ["sourceId"] = "claude",
+                ["routeType"] = "terminal"
+            },
+            "terminal");
+
+        Assert.Equal(terminal, hwnd);
+    }
+
+    [Fact]
+    public async Task TerminalRoute_ClaudeSource_FallsBackToMostRecentTerminal()
+    {
+        IntPtr focused = IntPtr.Zero;
+        var recent = new IntPtr(77);
+        var activator = new WorkspaceWindowActivator(
+            () =>
+            [
+                new DesktopWindow(recent, "unrelated", "WindowsTerminal"),
+                new DesktopWindow(new IntPtr(78), "also-unrelated", "pwsh"),
+                new DesktopWindow(new IntPtr(79), "editor", "Cursor")
+            ],
+            hwnd =>
+            {
+                focused = hwnd;
+                return true;
+            });
+
+        var ok = await activator.ActivateAsync(
+            new Dictionary<string, string>
+            {
+                ["workspacePath"] = @"D:\src\NoSuchFolder",
+                ["sourceId"] = "claude",
+                ["routeType"] = "terminal"
+            },
+            CancellationToken.None);
+
+        Assert.True(ok);
+        Assert.Equal(recent, focused);
+    }
 }

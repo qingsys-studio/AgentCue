@@ -455,6 +455,7 @@ public static class SourceBadge
             "opencode" => "OpenCode",
             "codex" => "Codex",
             "workbuddy" => "WorkBuddy",
+            "antigravity" => "Antigravity",
             _ => Capitalize(evt.SourceId.Trim())
         };
     }
@@ -475,6 +476,7 @@ public static class SourceBadge
             "workbuddy" => (Color.FromRgb(0x34, 0xD3, 0x99), Color.FromRgb(0xD1, 0xFA, 0xE5)),
             "opencode" => (Color.FromRgb(0x81, 0x8C, 0xF8), Color.FromRgb(0xE0, 0xE7, 0xFF)),
             "codex" => (Color.FromRgb(0xF4, 0x72, 0xB6), Color.FromRgb(0xFC, 0xE7, 0xF3)),
+            "antigravity" => (Color.FromRgb(0xE8, 0x79, 0xF9), Color.FromRgb(0xFA, 0xE8, 0xFF)),
             _ => (Color.FromRgb(0xCB, 0xD5, 0xE1), Color.FromRgb(0xF1, 0xF5, 0xF9))
         };
         var fill = Color.FromArgb(0x55, stroke.R, stroke.G, stroke.B);

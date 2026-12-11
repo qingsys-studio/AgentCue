@@ -34,7 +34,7 @@ public sealed class WindowsNotificationCollector : IAgentCollector
     {
         ArgumentNullException.ThrowIfNull(rules);
         _diagnostics = rules.EnableDiagnosticsLog;
-        _parser = parser ?? new ToastPayloadParser(rules.NotificationKeywords);
+        _parser = parser ?? new ToastPayloadParser(ToastPayloadParser.MergeKnownClients(rules.NotificationKeywords));
         _provider = provider ?? ResolveProvider(rules);
         _suppressor = suppressor ?? new SelfNotificationSuppressor();
         _ignoredAppIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

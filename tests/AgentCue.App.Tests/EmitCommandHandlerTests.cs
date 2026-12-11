@@ -199,21 +199,53 @@ public class EmitCommandHandlerTests
     }
 
     [Fact]
-    public void TerminalRoute_FallsBackToAppWindow_WhenNoTerminalHintCaptured()
+    public void TerminalRoute_KeepsTerminalRoute_WhenNoVisibleAncestor()
     {
-        // 父进程已退出等情况：一条终端线索都没抓到。
+        // 父进程链上没有可见主窗口：保留 terminal 路由和工作区路径，不降级成 app-window。
         var empty = new TerminalContextDetector.TerminalContext(
             IntPtr.Zero, IntPtr.Zero, null, null, @"E:\work\ProjectB", []);
 
         var payload = EmitCommandHandler.BuildPayload(
             ["--emit", "--source", "opencode", "--route", "terminal"],
             null,
-            empty);
+            empty,
+            IntPtr.Zero);
 
-        // 退回 app-window，至少还能靠进程名把提醒点回终端，而不是点了没反应。
-        Assert.Equal("app-window", payload!["RouteType"]!.GetValue<string>());
-        Assert.NotNull(payload["RoutePayload"]!["appHint"]);
+        Assert.Equal("terminal", payload!["RouteType"]!.GetValue<string>());
+        Assert.Equal(@"E:\work\ProjectB", payload["RoutePayload"]!["workspacePath"]!.GetValue<string>());
+        Assert.Null(payload["RoutePayload"]!["hwnd"]);
+        Assert.Null(payload["RoutePayload"]!["appHint"]);
         Assert.Null(payload["RoutePayload"]!["terminalHwnd"]);
+    }
+
+    [Fact]
+    public void TerminalRoute_UpgradesToHwnd_WhenAncestorWindowCaptured()
+    {
+        var empty = new TerminalContextDetector.TerminalContext(
+            IntPtr.Zero, IntPtr.Zero, null, null, @"E:\work\ProjectB", []);
+
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--route", "terminal", "--workspace", @"E:\work\ProjectB"],
+            null,
+            empty,
+            new IntPtr(88001));
+
+        Assert.Equal("hwnd", payload!["RouteType"]!.GetValue<string>());
+        Assert.Equal("88001", payload["RoutePayload"]!["hwnd"]!.GetValue<string>());
+        Assert.Equal(@"E:\work\ProjectB", payload["RoutePayload"]!["workspacePath"]!.GetValue<string>());
+        Assert.Equal("claude", payload["SourceId"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ExplicitHwnd_BecomesHwndRoute_WithoutRequiringAncestorWalk()
+    {
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "codex", "--route", "terminal", "--hwnd", "0x2A"],
+            null,
+            null);
+
+        Assert.Equal("hwnd", payload!["RouteType"]!.GetValue<string>());
+        Assert.Equal("42", payload["RoutePayload"]!["hwnd"]!.GetValue<string>());
     }
 
     [Fact]

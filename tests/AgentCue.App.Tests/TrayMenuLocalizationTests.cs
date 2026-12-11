@@ -24,6 +24,7 @@ public class TrayMenuLocalizationTests
     [
         "Tray.Tooltip",
         "Tray.ToggleIsland",
+        "Tray.ResetIslandPosition",
         "Tray.EnvironmentCheck",
         "Tray.ClearAll",
         "Tray.AutoStart",

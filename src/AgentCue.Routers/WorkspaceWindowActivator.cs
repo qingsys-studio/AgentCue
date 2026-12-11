@@ -11,10 +11,9 @@ public readonly record struct DesktopWindow(IntPtr Hwnd, string Title, string Pr
 public sealed class WorkspaceWindowActivator : ITargetActivator
 {
     /// <summary>
-    /// 终端类进程黑名单：workspace 路由的语义是"点到承载该工程的编辑器窗口"，
-    /// 终端窗口（PowerShell、Windows Terminal、conhost 等）只是运行外壳，
-    /// 点它弹出来的是一个黑色命令行窗口——那正是用户抱怨的误跳。
-    /// 因此这里一律排除，即便标题里恰好包含工程名也不考虑。
+    /// 终端类进程黑名单。只在严格 GUI 编辑器（Cursor、Antigravity 等）以及
+    /// 其它非 CLI 的 workspace 路由上生效，避免编辑器任务误跳黑窗。
+    /// <c>terminal</c> 路由，以及 claude / opencode / codex 这类 CLI 来源，不走这份黑名单。
     /// </summary>
     private static readonly HashSet<string> TerminalProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -47,10 +46,17 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
     private static readonly Dictionary<string, string> EditorProcessBySource = new(StringComparer.OrdinalIgnoreCase)
     {
         ["cursor"] = "Cursor",
-        ["codex"] = "Codex",
-        ["claude"] = "Claude",
         ["windsurf"] = "Windsurf",
-        ["trae"] = "Trae"
+        ["trae"] = "Trae",
+        ["antigravity"] = "Antigravity"
+    };
+
+    /// <summary>CLI 来源：点击应落到终端宿主，而不是一个不存在的同名 GUI 进程。</summary>
+    private static readonly HashSet<string> CliSources = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "claude",
+        "opencode",
+        "codex"
     };
 
     private readonly Func<IReadOnlyList<DesktopWindow>> _enumerateWindows;
@@ -73,7 +79,7 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
     {
         ArgumentNullException.ThrowIfNull(payload);
         ct.ThrowIfCancellationRequested();
-        var hwnd = SelectWindow(_enumerateWindows(), payload);
+        var hwnd = SelectWindow(_enumerateWindows(), payload, Read(payload, "routeType") ?? Read(payload, "RouteType"));
         if (hwnd == IntPtr.Zero)
         {
             return Task.FromResult(false);
@@ -84,20 +90,37 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
 
     public static IntPtr SelectWindow(IReadOnlyList<DesktopWindow> windows, IReadOnlyDictionary<string, string> payload)
     {
+        return SelectWindow(windows, payload, null);
+    }
+
+    /// <param name="routeType">
+    /// 显式路由。为空时读取载荷里的 <c>routeType</c>，再没有则按 workspace 处理。
+    /// </param>
+    public static IntPtr SelectWindow(
+        IReadOnlyList<DesktopWindow> windows,
+        IReadOnlyDictionary<string, string> payload,
+        string? routeType)
+    {
         ArgumentNullException.ThrowIfNull(windows);
         ArgumentNullException.ThrowIfNull(payload);
-        if (!payload.TryGetValue("workspacePath", out var path))
+
+        var sourceId = Read(payload, "sourceId") ?? Read(payload, "SourceId");
+        var route = FirstNonEmpty(routeType, Read(payload, "routeType"), Read(payload, "RouteType")) ?? "workspace";
+        payload.TryGetValue("workspacePath", out var path);
+        var folder = string.IsNullOrWhiteSpace(path) ? string.Empty : LeafName(path);
+
+        // terminal 路由和 CLI 来源允许命中终端进程；目录名对不上时回退到枚举顺序中的第一个终端窗口
+        // （顶层窗口枚举即 Z 序，第一个就是最近活跃的终端主窗口）。
+        if (AllowsTerminalTarget(route, sourceId))
         {
-            return IntPtr.Zero;
+            return SelectTerminalHost(windows, folder);
         }
 
-        var folder = LeafName(path);
         if (folder.Length == 0)
         {
             return IntPtr.Zero;
         }
 
-        var sourceId = Read(payload, "sourceId") ?? Read(payload, "SourceId");
         var requiredProcess = RequiredProcess(Read(payload, "windowHint"), sourceId);
 
         // 已知编辑器来源必须严格锁定在该编辑器的进程内。
@@ -113,7 +136,7 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
                 continue;
             }
 
-            // 无条件排除终端类进程：workspace 路由永远不该落到黑窗上。
+            // 严格 GUI 编辑器与非 CLI 的 workspace 路由排除终端，防止编辑器任务误跳黑窗。
             if (IsTerminal(window.ProcessName))
             {
                 continue;
@@ -228,9 +251,14 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
         return processName.Equals("explorer", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>终端进程判断，供终端路由在无标题命中时复用同一份黑名单的反面。</summary>
+    internal static bool IsTerminalProcess(string? processName)
+    {
+        return IsTerminal(processName);
+    }
+
     /// <summary>
-    /// 是否为终端类进程。这类进程即便标题含工程名也不能被 workspace 路由激活，
-    /// 否则用户点卡片看到的是一个黑底命令行窗口。
+    /// 是否为终端类进程。严格 GUI 的 workspace 路由下，这类进程即便标题含工程名也不能激活。
     /// </summary>
     private static bool IsTerminal(string? processName)
     {
@@ -277,6 +305,70 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
         }
 
         return name.Length == 0 ? null : name;
+    }
+
+    /// <summary>
+    /// 在终端进程集合里按目录名打分；没有命中时返回列表中第一个终端窗口（最近活跃）。
+    /// </summary>
+    private static IntPtr SelectTerminalHost(IReadOnlyList<DesktopWindow> windows, string folder)
+    {
+        IntPtr recent = IntPtr.Zero;
+        IntPtr best = IntPtr.Zero;
+        var bestScore = 0;
+        foreach (var window in windows)
+        {
+            if (window.Hwnd == IntPtr.Zero || IsExplorer(window.ProcessName) || !IsTerminal(window.ProcessName))
+            {
+                continue;
+            }
+
+            if (recent == IntPtr.Zero)
+            {
+                recent = window.Hwnd;
+            }
+
+            if (folder.Length == 0)
+            {
+                continue;
+            }
+
+            var score = ScoreTitle(window.Title, folder);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = window.Hwnd;
+            }
+        }
+
+        return bestScore > 0 ? best : recent;
+    }
+
+    private static bool AllowsTerminalTarget(string route, string? sourceId)
+    {
+        if (route.Equals("terminal", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(sourceId))
+        {
+            return false;
+        }
+
+        return CliSources.Contains(sourceId.Trim());
+    }
+
+    private static string? FirstNonEmpty(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value.Trim();
+            }
+        }
+
+        return null;
     }
 
     private static string? Read(IReadOnlyDictionary<string, string> payload, string key)

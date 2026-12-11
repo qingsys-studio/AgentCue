@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using AgentCue.Core.Config;
+using AgentCue.Core.Models;
 using AgentCue.Core.Storage;
 
 namespace AgentCue.App.Services;
@@ -45,6 +46,8 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Island.RunningCount"] = "{0} 运行中",
             ["Island.IdleHint"] = "暂无待办 · 正在监听",
             ["Island.PillHint"] = "点击展开待办列表",
+            ["Island.EmptyTitle"] = "暂无待处理任务",
+            ["Island.EmptyHint"] = "按住顶部可拖动调整位置",
             ["Island.TargetClosed"] = "目标窗口已关闭",
 
             // ---- 任务状态 ----
@@ -58,6 +61,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             // ---- 托盘菜单 ----
             ["Tray.Tooltip"] = "AgentCue",
             ["Tray.ToggleIsland"] = "显示 / 隐藏灵动岛",
+            ["Tray.ResetIslandPosition"] = "重置灵动岛位置",
             ["Tray.EnvironmentCheck"] = "环境与权限自检",
             ["Tray.ClearAll"] = "清空所有待办",
             ["Tray.AutoStart"] = "开机自启动",
@@ -166,7 +170,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Onboarding.EnvironmentTitle"] = "环境自检",
             ["Onboarding.EnvironmentSummary"] = "系统通知：{0}。本地钩子：{1}。浏览器 AI 通知：{2}。",
             ["Onboarding.EnvironmentUnavailable"] = "这次没能读到环境自检结果，稍后再从托盘打开「环境与权限自检」即可。",
-            ["Onboarding.CapabilityNotice"] = "Claude Code、Cursor、OpenCode 支持实时显示「运行中」状态；WorkBuddy、Codex 及 Chrome / Edge 网页端 AI（Gemini / ChatGPT / Claude / DeepSeek）受限于原软件机制，暂不支持捕获「运行中」状态，仅在任务完成或等待确认时提醒上岛。",
+            ["Onboarding.CapabilityNotice"] = "Claude Code、Cursor、OpenCode、Antigravity 支持实时显示「运行中」状态；WorkBuddy、Codex 及 Chrome / Edge 网页端 AI（Gemini / ChatGPT / Claude / DeepSeek）受限于原软件机制，暂不支持捕获「运行中」状态，仅在任务完成或等待确认时提醒上岛。",
             ["Onboarding.TryTitle"] = "试一试",
             ["Onboarding.TryBody"] = "发送一条本地演示卡片，然后悬停或点击屏幕顶部的灵动岛，完成一次闭环。这条卡片不会走外部钩子。",
             ["Onboarding.SendDemo"] = "发送一条测试提醒",
@@ -191,6 +195,8 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Island.RunningCount"] = "{0} running",
             ["Island.IdleHint"] = "No pending tasks · listening",
             ["Island.PillHint"] = "Click to expand the task list",
+            ["Island.EmptyTitle"] = "No pending tasks",
+            ["Island.EmptyHint"] = "Drag header to move",
             ["Island.TargetClosed"] = "The target window has been closed",
 
             // ---- Task state ----
@@ -204,6 +210,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             // ---- Tray ----
             ["Tray.Tooltip"] = "AgentCue",
             ["Tray.ToggleIsland"] = "Show / Hide Island",
+            ["Tray.ResetIslandPosition"] = "Reset Island Position",
             ["Tray.EnvironmentCheck"] = "Environment & permissions check",
             ["Tray.ClearAll"] = "Clear all tasks",
             ["Tray.AutoStart"] = "Start with Windows",
@@ -312,7 +319,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Onboarding.EnvironmentTitle"] = "Environment check",
             ["Onboarding.EnvironmentSummary"] = "Windows notifications: {0}. Local hooks: {1}. Browser AI notifications: {2}.",
             ["Onboarding.EnvironmentUnavailable"] = "The environment check could not be read this time. Open Environment & permissions from the tray later.",
-            ["Onboarding.CapabilityNotice"] = "Claude Code, Cursor, and OpenCode support real-time Running tracking. Due to upstream platform limitations, WorkBuddy, Codex, and Chrome/Edge Web AI (Gemini / ChatGPT / Claude / DeepSeek) do not report Running status and will notify you only when Completed or Action Required.",
+            ["Onboarding.CapabilityNotice"] = "Claude Code, Cursor, OpenCode, and Antigravity support real-time Running tracking. Due to upstream platform limitations, WorkBuddy, Codex, and Chrome/Edge Web AI (Gemini / ChatGPT / Claude / DeepSeek) do not report Running status and will notify you only when Completed or Action Required.",
             ["Onboarding.TryTitle"] = "Try it",
             ["Onboarding.TryBody"] = "Send a local demo card, then hover or click the island at the top of the screen. This card does not use an external hook.",
             ["Onboarding.SendDemo"] = "Send a test notification",
@@ -391,6 +398,22 @@ public sealed class LocalizationService : INotifyPropertyChanged
 
         var fallback = IsChinese ? EnUsCatalog : ZhCnCatalog;
         return fallback.TryGetValue(key, out var other) ? other : key;
+    }
+
+    /// <summary>把兜底语义映射成当前语言的默认标题。</summary>
+    public string FallbackTitleFor(string? kind)
+    {
+        if (AgentTaskKind.IsRunning(kind))
+        {
+            return Get("Emit.RunningTitle");
+        }
+
+        if (AgentTaskKind.IsActionRequired(kind))
+        {
+            return Get("State.ActionRequired");
+        }
+
+        return Get("Emit.CompletedTitle");
     }
 
     /// <summary>取文案并填充占位符。</summary>

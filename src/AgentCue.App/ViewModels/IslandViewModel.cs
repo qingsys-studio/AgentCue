@@ -53,6 +53,8 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     private string _pillCaption = string.Empty;
     private string _headerText;
     private string _badgeText = "0";
+    private bool _isDragging;
+    private int _languageRevision;
     private IReadOnlyList<AgentTaskEvent> _lastSnapshot = [];
 
     public IslandViewModel(
@@ -111,6 +113,8 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
 
                 // 胶囊动效只在有任务时运行；空闲态必须静默。
                 OnPropertyChanged(nameof(IsPillActive));
+                OnPropertyChanged(nameof(IsQueueEmpty));
+                OnPropertyChanged(nameof(HasPendingTasks));
             }
         }
     }
@@ -123,6 +127,12 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     public string IdleHint => _l10n.Get("Island.IdleHint");
 
     public string PillHint => _l10n.Get("Island.PillHint");
+
+    /// <summary>空队列展开气泡的主文案。</summary>
+    public string EmptyTitle => _l10n.Get("Island.EmptyTitle");
+
+    /// <summary>空队列展开气泡的副提示。</summary>
+    public string EmptyHint => _l10n.Get("Island.EmptyHint");
 
     public string CardDefaultSubtitle => _l10n.Get("Island.CardDefaultSubtitle");
 
@@ -202,6 +212,25 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>胶囊动效是否应当运行：只有确实有任务时才呼吸，空闲态不打扰。</summary>
     public bool IsPillActive => _pendingCount > 0;
 
+    /// <summary>队列是否为空。空队列悬浮展开时展示空状态，而不是挡住悬浮。</summary>
+    public bool IsQueueEmpty => _pendingCount <= 0;
+
+    /// <summary>队列里是否还有待处理卡片。</summary>
+    public bool HasPendingTasks => _pendingCount > 0;
+
+    /// <summary>
+    /// 语言修订号。每次 <see cref="ApplyLocalizedText"/> 都递增并通知，
+    /// 让收起态胶囊不必等展开/收起才重新求值。
+    /// </summary>
+    public int LanguageRevision => _languageRevision;
+
+    /// <summary>正在拖动窗口。为真时鼠标离开也不收起，直到左键松开。</summary>
+    public bool IsDragging
+    {
+        get => _isDragging;
+        set => SetField(ref _isDragging, value);
+    }
+
     public string HeaderText
     {
         get => _headerText;
@@ -224,7 +253,10 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     {
         if (queueCount <= 0)
         {
-            return IslandVisualState.Idle;
+            // 悬浮展开的空气泡要保持，直到鼠标离开；其它收起态回到静息条。
+            return current == IslandVisualState.Expanded
+                ? IslandVisualState.Expanded
+                : IslandVisualState.Idle;
         }
 
         return current == IslandVisualState.Idle ? IslandVisualState.Pill : current;
@@ -250,6 +282,7 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         return (sourceId ?? string.Empty).Trim().ToLowerInvariant() switch
         {
             "cursor" => "Cursor",
+            "antigravity" => "Antigravity",
             "cli" => "CLI",
             "web" => "Web",
             "" => string.Empty,
@@ -282,6 +315,25 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     public void CollapseToPill()
     {
         VisualState = Collapse(VisualState);
+    }
+
+    /// <summary>悬浮展开。队列为空时同样展开，用来展示空状态气泡。</summary>
+    public void ExpandFromHover()
+    {
+        VisualState = IslandVisualState.Expanded;
+    }
+
+    /// <summary>
+    /// 悬浮离开后收起。拖动过程中保持展开；队列为空时回到静息条，否则回到胶囊。
+    /// </summary>
+    public void CollapseFromHover()
+    {
+        if (_isDragging)
+        {
+            return;
+        }
+
+        VisualState = _pendingCount <= 0 ? IslandVisualState.Idle : IslandVisualState.Pill;
     }
 
     public async Task SelectTaskAsync(string eventId)
@@ -416,25 +468,66 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
 
     private void ApplyLocalizedText()
     {
-        // 用最近一次快照重建集合：卡片数据模板里的转换器（状态标签、默认副标题）
-        // 会随容器重建重新取值，从而实现"切换语言后卡片文案立即变化"。
+        // 用最近一次原始快照重建集合：已知兜底标题换成当前语言，真实标题原样保留。
+        // 收起态文案在这里一并通知，不依赖展开动作才重新求值。
         var snapshot = _lastSnapshot;
         HeaderText = _l10n.Format("Island.Header", PendingCount);
         OnPropertyChanged(nameof(ClearAllLabel));
         OnPropertyChanged(nameof(DismissLabel));
         OnPropertyChanged(nameof(IdleHint));
         OnPropertyChanged(nameof(PillHint));
+        OnPropertyChanged(nameof(EmptyTitle));
+        OnPropertyChanged(nameof(EmptyHint));
         OnPropertyChanged(nameof(CardDefaultSubtitle));
         OnPropertyChanged(nameof(ActionRequiredBadge));
         OnPropertyChanged(nameof(RunningBadge));
         OnPropertyChanged(nameof(HasActionRequired));
+
+        var latest = snapshot.Count == 0 ? null : snapshot.MaxBy(item => item.Timestamp);
+        SetField(ref _latestTitle, latest is null ? string.Empty : LocalizeTitle(latest).Title, nameof(LatestTitle));
         RefreshPillCaption();
 
         Tasks.Clear();
         foreach (var item in OrderForDisplay(snapshot))
         {
-            Tasks.Add(item);
+            Tasks.Add(LocalizeTitle(item));
         }
+
+        NotifyCollapsedChrome();
+    }
+
+    /// <summary>收起态胶囊用到的文本全部再通知一次，避免绑定停在旧语言。</summary>
+    private void NotifyCollapsedChrome()
+    {
+        OnPropertyChanged(nameof(PillCaption));
+        OnPropertyChanged(nameof(LatestTitle));
+        OnPropertyChanged(nameof(LatestChannelLabel));
+        OnPropertyChanged(nameof(LatestSourceId));
+        OnPropertyChanged(nameof(BadgeText));
+        OnPropertyChanged(nameof(IdleHint));
+        OnPropertyChanged(nameof(PillHint));
+        OnPropertyChanged(nameof(EmptyTitle));
+        OnPropertyChanged(nameof(EmptyHint));
+        OnPropertyChanged(nameof(HeaderText));
+        OnPropertyChanged(nameof(IsQueueEmpty));
+        OnPropertyChanged(nameof(HasPendingTasks));
+        _languageRevision++;
+        OnPropertyChanged(nameof(LanguageRevision));
+    }
+
+    /// <summary>系统兜底标题换成当前语言；真实工程名或自定义提示词原样返回。</summary>
+    private AgentTaskEvent LocalizeTitle(AgentTaskEvent evt)
+    {
+        var kind = evt.FallbackTitleKind;
+        if (kind is null)
+        {
+            return evt;
+        }
+
+        var title = _l10n.FallbackTitleFor(kind);
+        return string.Equals(evt.Title, title, StringComparison.Ordinal)
+            ? evt
+            : evt with { Title = title };
     }
 
     private async Task DefaultRouteAsync(AgentTaskEvent task)
@@ -471,12 +564,12 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         Tasks.Clear();
         foreach (var item in OrderForDisplay(items))
         {
-            Tasks.Add(item);
+            Tasks.Add(LocalizeTitle(item));
         }
 
         PendingCount = items.Count;
         var latest = items.Count == 0 ? null : items.MaxBy(item => item.Timestamp);
-        LatestTitle = latest?.Title ?? string.Empty;
+        LatestTitle = latest is null ? string.Empty : LocalizeTitle(latest).Title;
         LatestSourceId = latest?.SourceId ?? string.Empty;
         LatestChannelLabel = ChannelLabel(LatestSourceId);
 

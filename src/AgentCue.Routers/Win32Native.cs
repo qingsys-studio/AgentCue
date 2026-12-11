@@ -8,6 +8,11 @@ internal static class Win32Native
     private const int SwRestore = 9;
     private const int GwOwner = 4;
 
+    /// <summary>
+    /// 把目标窗口还原并拉到前台。
+    /// 灵动岛点击时自身往往不是前台线程（无激活样式），直接 <c>SetForegroundWindow</c> 会被系统拒绝。
+    /// 因此在两个线程不同的时候，先把当前线程分别挂到前台线程和目标线程上，再置顶、置前，最后拆开。
+    /// </summary>
     public static bool TryRestoreAndForeground(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
@@ -20,7 +25,42 @@ internal static class Win32Native
             ShowWindow(hwnd, SwRestore);
         }
 
-        SetForegroundWindow(hwnd);
+        var foreground = GetForegroundWindow();
+        var foregroundThread = foreground == IntPtr.Zero
+            ? 0u
+            : GetWindowThreadProcessId(foreground, out _);
+        var targetThread = GetWindowThreadProcessId(hwnd, out _);
+        var currentThread = GetCurrentThreadId();
+        var attachedForeground = false;
+        var attachedTarget = false;
+        try
+        {
+            if (foregroundThread != 0 && foregroundThread != currentThread)
+            {
+                attachedForeground = AttachThreadInput(currentThread, foregroundThread, true);
+            }
+
+            if (targetThread != 0 && targetThread != currentThread && targetThread != foregroundThread)
+            {
+                attachedTarget = AttachThreadInput(currentThread, targetThread, true);
+            }
+
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            if (attachedTarget)
+            {
+                AttachThreadInput(currentThread, targetThread, false);
+            }
+
+            if (attachedForeground)
+            {
+                AttachThreadInput(currentThread, foregroundThread, false);
+            }
+        }
+
         return true;
     }
 
@@ -149,6 +189,18 @@ internal static class Win32Native
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
 
     [DllImport("user32.dll")]
     private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);

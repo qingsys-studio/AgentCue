@@ -5,12 +5,12 @@ namespace AgentCue.App.Tests;
 public class IslandVisualStateTests
 {
     [Theory]
-    [InlineData(IslandVisualState.Idle)]
-    [InlineData(IslandVisualState.Pill)]
-    [InlineData(IslandVisualState.Expanded)]
-    public void EmptyQueue_ForcesIdle(IslandVisualState current)
+    [InlineData(IslandVisualState.Idle, IslandVisualState.Idle)]
+    [InlineData(IslandVisualState.Pill, IslandVisualState.Idle)]
+    [InlineData(IslandVisualState.Expanded, IslandVisualState.Expanded)]
+    public void EmptyQueue_ReturnsIdle_UnlessHoverExpanded(IslandVisualState current, IslandVisualState expected)
     {
-        Assert.Equal(IslandVisualState.Idle, IslandViewModel.AfterQueueChanged(current, 0));
+        Assert.Equal(expected, IslandViewModel.AfterQueueChanged(current, 0));
     }
 
     [Fact]
@@ -50,6 +50,7 @@ public class IslandVisualStateTests
 
     [Theory]
     [InlineData("cursor", "Cursor")]
+    [InlineData("antigravity", "Antigravity")]
     [InlineData("CLI", "CLI")]
     [InlineData("web", "Web")]
     [InlineData("custom", "custom")]

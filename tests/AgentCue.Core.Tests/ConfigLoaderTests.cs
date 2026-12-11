@@ -61,7 +61,7 @@ public class ConfigLoaderTests
 
         var loaded = new ConfigLoader().LoadOrCreate(path);
         Assert.Equal("abc123abc123abc123abc123abc123ab", loaded.AuthToken);
-        Assert.Equal(new[] { "gemini", "chatgpt", "openai", "claude", "deepseek", "workbuddy", "cursor", "codex", "kimi", "qwen", "doubao", "perplexity", "poe" }, loaded.NotificationKeywords);
+        Assert.Equal(new[] { "gemini", "chatgpt", "openai", "claude", "deepseek", "workbuddy", "cursor", "codex", "kimi", "qwen", "doubao", "perplexity", "poe", "antigravity" }, loaded.NotificationKeywords);
         Assert.True(loaded.EnableDiagnosticsLog);
     }
 
@@ -165,6 +165,35 @@ public class ConfigLoaderTests
         Assert.True(loaded.CheckUpdatesOnStartup);
         Assert.Equal(1, loaded.SchemaVersion);
         Assert.Equal("zh-CN", loaded.Language);
+        Assert.Null(loaded.WindowLeft);
+        Assert.Null(loaded.WindowTop);
+    }
+
+    [Fact]
+    public void WindowPosition_RoundTrips_AndLegacyFileOmitsIt()
+    {
+        using var temp = new TempWorkspace();
+        var path = temp.GetPath("config/rules.json");
+        var created = new ConfigLoader().LoadOrCreate(path);
+        Assert.DoesNotContain("WindowLeft", File.ReadAllText(path), StringComparison.Ordinal);
+        Assert.Null(created.WindowLeft);
+        Assert.Null(created.WindowTop);
+
+        created.WindowLeft = 120.5;
+        created.WindowTop = 8;
+        new ConfigLoader().Save(path, created);
+
+        var loaded = new ConfigLoader().LoadOrCreate(path);
+        Assert.Equal(120.5, loaded.WindowLeft);
+        Assert.Equal(8, loaded.WindowTop);
+
+        loaded.WindowLeft = null;
+        loaded.WindowTop = null;
+        new ConfigLoader().Save(path, loaded);
+        var cleared = File.ReadAllText(path);
+        Assert.DoesNotContain("WindowLeft", cleared, StringComparison.Ordinal);
+        Assert.DoesNotContain("WindowTop", cleared, StringComparison.Ordinal);
+        Assert.Null(new ConfigLoader().LoadOrCreate(path).WindowLeft);
     }
 
     private static void AssertRules(RulesConfig config)
@@ -179,8 +208,10 @@ public class ConfigLoaderTests
         Assert.Equal(string.Empty, config.FeedbackEndpoint);
         Assert.Equal(string.Empty, config.UpdateManifestUrl);
         Assert.True(config.CheckUpdatesOnStartup);
+        Assert.Null(config.WindowLeft);
+        Assert.Null(config.WindowTop);
         Assert.Equal(
-            new[] { "gemini", "chatgpt", "openai", "claude", "deepseek", "workbuddy", "cursor", "codex", "kimi", "qwen", "doubao", "perplexity", "poe" },
+            new[] { "gemini", "chatgpt", "openai", "claude", "deepseek", "workbuddy", "cursor", "codex", "kimi", "qwen", "doubao", "perplexity", "poe", "antigravity" },
             config.NotificationKeywords);
     }
 }

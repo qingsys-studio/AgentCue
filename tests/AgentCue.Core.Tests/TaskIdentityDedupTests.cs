@@ -341,4 +341,46 @@ public class TaskIdentityDedupTests
 
         Assert.Equal(2, engine.GetSnapshot().Count);
     }
+
+    [Fact]
+    public async Task ClaudeHwnd_DoesNotOverrideCursorWorkspace()
+    {
+        // CLI 回溯得到的 hwnd 精度更高，但不能把已经在岛上的 Cursor 卡片改去激活终端。
+        var engine = new TaskQueueEngine(new InMemoryQueueStore(), TimeSpan.FromMilliseconds(3000));
+
+        await engine.EnqueueEventAsync(EventFactory.Completed(
+            "cursor-1", "cursor", Workspace, T0, "FamilyCode", Session,
+            routeType: "workspace",
+            routePayload: new Dictionary<string, string> { ["windowHint"] = "Cursor" }));
+        await engine.EnqueueEventAsync(EventFactory.Completed(
+            "claude-1", "claude", Workspace, T0.AddMilliseconds(28), "FamilyCode", Session,
+            routeType: "hwnd",
+            routePayload: new Dictionary<string, string> { ["hwnd"] = "88001" }));
+
+        var only = Assert.Single(engine.GetSnapshot());
+        Assert.Equal("cursor", only.SourceId);
+        Assert.Equal("workspace", only.RouteType);
+        Assert.Equal("Cursor", only.RoutePayload["windowHint"]);
+        Assert.False(only.RoutePayload.ContainsKey("hwnd"));
+    }
+
+    [Fact]
+    public async Task CursorWorkspace_ReplacesEarlierClaudeHwnd()
+    {
+        var engine = new TaskQueueEngine(new InMemoryQueueStore(), TimeSpan.FromMilliseconds(3000));
+
+        await engine.EnqueueEventAsync(EventFactory.Completed(
+            "claude-1", "claude", Workspace, T0, "FamilyCode", Session,
+            routeType: "hwnd",
+            routePayload: new Dictionary<string, string> { ["hwnd"] = "88001" }));
+        await engine.EnqueueEventAsync(EventFactory.Completed(
+            "cursor-1", "cursor", Workspace, T0.AddMilliseconds(28), "FamilyCode", Session,
+            routeType: "workspace",
+            routePayload: new Dictionary<string, string> { ["windowHint"] = "Cursor" }));
+
+        var only = Assert.Single(engine.GetSnapshot());
+        Assert.Equal("cursor", only.SourceId);
+        Assert.Equal("workspace", only.RouteType);
+        Assert.Equal("Cursor", only.RoutePayload["windowHint"]);
+    }
 }

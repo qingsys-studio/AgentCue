@@ -1,5 +1,7 @@
 ﻿using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -17,23 +19,63 @@ namespace AgentCue.App;
 public partial class MainWindow : Window
 {
     private readonly IslandViewModel _viewModel;
+    private readonly Action<double?, double?>? _persistPlacement;
+    private readonly DispatcherTimer _hoverExpandTimer;
+    private readonly DispatcherTimer _hoverCollapseTimer;
     private bool _allowExit;
     private bool _placed;
     private bool _suppressCollapse;
+    private bool _pointerInside;
+    private bool _userPlaced;
+    private bool _armDrag;
+    private bool _dragMoved;
+    private Point _pressScreenDevice;
+    private double _pressLeft;
+    private double _pressTop;
+    private double? _savedLeft;
+    private double? _savedTop;
     private Storyboard? _idleBarStoryboard;
     private Storyboard? _pillStoryboard;
     private string? _pillStoryboardKey;
 
-    public MainWindow(IslandViewModel viewModel)
+    public MainWindow(IslandViewModel viewModel, Action<double?, double?>? persistPlacement = null)
     {
         ArgumentNullException.ThrowIfNull(viewModel);
         InitializeComponent();
         _viewModel = viewModel;
+        _persistPlacement = persistPlacement;
         DataContext = viewModel;
+        _hoverExpandTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(IslandPlacement.HoverExpandDelayMilliseconds) };
+        _hoverCollapseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(IslandPlacement.HoverCollapseDelayMilliseconds) };
+        _hoverExpandTimer.Tick += OnHoverExpandTick;
+        _hoverCollapseTimer.Tick += OnHoverCollapseTick;
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         ApplyPillStatus();
         StartPillAnimation();
+    }
+
+    /// <summary>启动时恢复上次拖放的位置。越界坐标会在首次排版时回退到主屏顶部居中。</summary>
+    public void RestorePlacement(double? left, double? top)
+    {
+        if (left is null || top is null)
+        {
+            return;
+        }
+
+        _savedLeft = left;
+        _savedTop = top;
+        _userPlaced = true;
+    }
+
+    /// <summary>清空自定义坐标并立刻回到主屏顶部居中。</summary>
+    public void ResetIslandPosition()
+    {
+        _userPlaced = false;
+        _savedLeft = null;
+        _savedTop = null;
+        _persistPlacement?.Invoke(null, null);
+        CenterOnPrimaryScreen();
     }
 
     public void ToggleIslandVisibility()
@@ -47,7 +89,7 @@ public partial class MainWindow : Window
 
         Show();
         ApplyChrome();
-        CenterOnPrimaryScreen();
+        PlaceOnScreen();
         StartIdleBarAnimation();
         StartPillAnimation();
     }
@@ -61,7 +103,7 @@ public partial class MainWindow : Window
     {
         base.OnSourceInitialized(e);
         ApplyChrome();
-        CenterOnPrimaryScreen();
+        PlaceOnScreen();
         StartIdleBarAnimation();
     }
 
@@ -69,12 +111,23 @@ public partial class MainWindow : Window
     {
         base.OnContentRendered(e);
         ApplyChrome();
-        CenterOnPrimaryScreen();
+        PlaceOnScreen();
     }
 
     protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
     {
         base.OnRenderSizeChanged(sizeInfo);
+        if (_dragMoved)
+        {
+            return;
+        }
+
+        if (_userPlaced)
+        {
+            KeepCustomPlacementOnScreen();
+            return;
+        }
+
         CenterOnPrimaryScreen();
     }
 
@@ -82,23 +135,51 @@ public partial class MainWindow : Window
     {
         if (e.Key == Key.Escape && _viewModel.VisualState == IslandVisualState.Expanded)
         {
-            _viewModel.CollapseToPill();
+            _viewModel.CollapseFromHover();
             e.Handled = true;
         }
 
         base.OnPreviewKeyDown(e);
     }
 
+    protected override void OnMouseEnter(MouseEventArgs e)
+    {
+        base.OnMouseEnter(e);
+        _pointerInside = true;
+        _hoverCollapseTimer.Stop();
+        if (_viewModel.IsDragging || _viewModel.VisualState == IslandVisualState.Expanded)
+        {
+            return;
+        }
+
+        _hoverExpandTimer.Stop();
+        _hoverExpandTimer.Start();
+    }
+
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
-        CollapseIfExpanded();
+        _pointerInside = false;
+        _hoverExpandTimer.Stop();
+        if (_viewModel.IsDragging)
+        {
+            return;
+        }
+
+        _hoverCollapseTimer.Stop();
+        _hoverCollapseTimer.Start();
     }
 
     protected override void OnDeactivated(EventArgs e)
     {
         base.OnDeactivated(e);
-        CollapseIfExpanded();
+        if (_suppressCollapse || _viewModel.IsDragging)
+        {
+            return;
+        }
+
+        _hoverExpandTimer.Stop();
+        _viewModel.CollapseFromHover();
     }
 
     protected override void OnClosing(CancelEventArgs e)
@@ -113,9 +194,153 @@ public partial class MainWindow : Window
 
         StopIdleBarAnimation();
         StopPillAnimation();
+        _hoverExpandTimer.Stop();
+        _hoverCollapseTimer.Stop();
         _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         base.OnClosing(e);
+    }
+
+    private void OnHoverExpandTick(object? sender, EventArgs e)
+    {
+        _hoverExpandTimer.Stop();
+        if (!_pointerInside || _viewModel.IsDragging)
+        {
+            return;
+        }
+
+        _viewModel.ExpandFromHover();
+    }
+
+    private void OnHoverCollapseTick(object? sender, EventArgs e)
+    {
+        _hoverCollapseTimer.Stop();
+        if (_pointerInside || _viewModel.IsDragging)
+        {
+            return;
+        }
+
+        _viewModel.CollapseFromHover();
+    }
+
+    private void OnPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (IsDragBlocked(e.OriginalSource))
+        {
+            _armDrag = false;
+            return;
+        }
+
+        _armDrag = true;
+        _dragMoved = false;
+        _pressLeft = Left;
+        _pressTop = Top;
+        _pressScreenDevice = PointToScreen(e.GetPosition(this));
+    }
+
+    private void OnPreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_armDrag || e.LeftButton != MouseButtonState.Pressed)
+        {
+            return;
+        }
+
+        var now = PointToScreen(e.GetPosition(this));
+        var delta = DeviceDeltaToDip(now.X - _pressScreenDevice.X, now.Y - _pressScreenDevice.Y);
+        if (!_dragMoved && !IslandPlacement.ExceedsDragThreshold(delta.X, delta.Y))
+        {
+            return;
+        }
+
+        if (!_dragMoved)
+        {
+            _dragMoved = true;
+            _viewModel.IsDragging = true;
+            _hoverExpandTimer.Stop();
+            _hoverCollapseTimer.Stop();
+            CaptureMouse();
+        }
+
+        var width = ActualWidth;
+        var height = ActualHeight;
+        if (double.IsNaN(width) || width <= 1)
+        {
+            width = 280;
+        }
+
+        if (double.IsNaN(height) || height <= 1)
+        {
+            height = 34;
+        }
+
+        var placed = IslandPlacement.Place(
+            _pressLeft + delta.X,
+            _pressTop + delta.Y,
+            width,
+            height,
+            ReadVirtualScreen(),
+            ReadMonitorTops());
+        Left = placed.Left;
+        Top = placed.Top;
+        e.Handled = true;
+    }
+
+    private void OnPreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_armDrag)
+        {
+            return;
+        }
+
+        _armDrag = false;
+        if (!_dragMoved)
+        {
+            return;
+        }
+
+        _dragMoved = false;
+        _viewModel.IsDragging = false;
+        if (IsMouseCaptured)
+        {
+            ReleaseMouseCapture();
+        }
+
+        _savedLeft = Left;
+        _savedTop = Top;
+        _userPlaced = true;
+        _persistPlacement?.Invoke(Left, Top);
+        e.Handled = true;
+        if (!_pointerInside)
+        {
+            _hoverCollapseTimer.Stop();
+            _hoverCollapseTimer.Start();
+        }
+    }
+
+    private static bool IsDragBlocked(object? source)
+    {
+        var current = source as DependencyObject;
+        while (current is not null)
+        {
+            if (current is System.Windows.Controls.Primitives.ButtonBase
+                or System.Windows.Controls.Primitives.ScrollBar
+                or System.Windows.Controls.Primitives.TextBoxBase)
+            {
+                return true;
+            }
+
+            current = VisualTreeHelper.GetParent(current);
+        }
+
+        return false;
+    }
+
+    private Point DeviceDeltaToDip(double deltaX, double deltaY)
+    {
+        var transform = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+        var converted = transform.Transform(new Point(deltaX, deltaY));
+        var origin = transform.Transform(new Point(0, 0));
+        return new Point(converted.X - origin.X, converted.Y - origin.Y);
     }
 
     private void OnPillClicked(object sender, MouseButtonEventArgs e)
@@ -135,6 +360,11 @@ public partial class MainWindow : Window
         {
             ApplyPillStatus();
             StartPillAnimation();
+        }
+
+        if (e.PropertyName == nameof(IslandViewModel.LanguageRevision))
+        {
+            RefreshCollapsedChrome();
         }
 
         if (e.PropertyName != nameof(IslandViewModel.VisualState))
@@ -158,16 +388,6 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => _suppressCollapse = false));
     }
 
-    private void CollapseIfExpanded()
-    {
-        if (_suppressCollapse || _viewModel.VisualState != IslandVisualState.Expanded)
-        {
-            return;
-        }
-
-        _viewModel.CollapseToPill();
-    }
-
     private void ApplyChrome()
     {
         var hwnd = new WindowInteropHelper(this).Handle;
@@ -180,7 +400,8 @@ public partial class MainWindow : Window
         switch (_viewModel.VisualState)
         {
             case IslandVisualState.Idle:
-                WindowStyleHelper.SetClickThrough(hwnd, true);
+                // 空队列也要能接到悬浮。穿透会把鼠标事件直接送给下面的窗口，胶囊永远展不开。
+                WindowStyleHelper.SetClickThrough(hwnd, false);
                 WindowStyleHelper.SetNoActivate(hwnd, true);
                 break;
             case IslandVisualState.Pill:
@@ -330,6 +551,35 @@ public partial class MainWindow : Window
         _idleBarStoryboard = null;
     }
 
+    private void RefreshCollapsedChrome()
+    {
+        BindingOperations.GetBindingExpression(PillCaptionText, TextBlock.TextProperty)?.UpdateTarget();
+        BindingOperations.GetBindingExpression(PillChannelText, TextBlock.TextProperty)?.UpdateTarget();
+        BindingOperations.GetBindingExpression(PillBadgeText, TextBlock.TextProperty)?.UpdateTarget();
+        if (PillHost is not null)
+        {
+            PillHost.ToolTip = _viewModel.PillHint;
+        }
+
+        if (IdleBarHost is not null)
+        {
+            IdleBarHost.ToolTip = _viewModel.IdleHint;
+        }
+
+        ApplyPillStatus();
+    }
+
+    private void PlaceOnScreen()
+    {
+        if (_userPlaced)
+        {
+            KeepCustomPlacementOnScreen();
+            return;
+        }
+
+        CenterOnPrimaryScreen();
+    }
+
     private void CenterOnPrimaryScreen()
     {
         var width = ActualWidth;
@@ -340,6 +590,50 @@ public partial class MainWindow : Window
 
         Left = (SystemParameters.PrimaryScreenWidth - width) / 2d;
         Top = 6;
+        Reveal();
+    }
+
+    private void KeepCustomPlacementOnScreen()
+    {
+        var width = ActualWidth;
+        var height = ActualHeight;
+        if (double.IsNaN(width) || width <= 1)
+        {
+            return;
+        }
+
+        if (double.IsNaN(height) || height <= 1)
+        {
+            height = 34;
+        }
+
+        var monitors = ReadMonitorBounds();
+        if (_savedLeft is not double left || _savedTop is not double top
+            || !IslandPlacement.OriginOnAnyMonitor(left, top, monitors))
+        {
+            _userPlaced = false;
+            _savedLeft = null;
+            _savedTop = null;
+            _persistPlacement?.Invoke(null, null);
+            CenterOnPrimaryScreen();
+            return;
+        }
+
+        var placed = IslandPlacement.Clamp(left, top, width, height, ReadVirtualScreen());
+        Left = placed.Left;
+        Top = placed.Top;
+        if (_savedLeft != placed.Left || _savedTop != placed.Top)
+        {
+            _savedLeft = placed.Left;
+            _savedTop = placed.Top;
+            _persistPlacement?.Invoke(placed.Left, placed.Top);
+        }
+
+        Reveal();
+    }
+
+    private void Reveal()
+    {
         if (_placed)
         {
             return;
@@ -349,8 +643,61 @@ public partial class MainWindow : Window
         Opacity = 1;
     }
 
+    private IslandPlacement.Bounds ReadVirtualScreen()
+    {
+        return new IslandPlacement.Bounds(
+            SystemParameters.VirtualScreenLeft,
+            SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenWidth,
+            SystemParameters.VirtualScreenHeight);
+    }
+
+    private double[] ReadMonitorTops()
+    {
+        return ReadMonitorBounds().Select(monitor => monitor.Top).ToArray();
+    }
+
+    private IslandPlacement.Bounds[] ReadMonitorBounds()
+    {
+        try
+        {
+            var transform = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+            var list = new List<IslandPlacement.Bounds>();
+            foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+            {
+                var origin = transform.Transform(new System.Windows.Point(screen.Bounds.Left, screen.Bounds.Top));
+                var far = transform.Transform(new System.Windows.Point(screen.Bounds.Right, screen.Bounds.Bottom));
+                list.Add(new IslandPlacement.Bounds(
+                    origin.X,
+                    origin.Y,
+                    Math.Max(1, far.X - origin.X),
+                    Math.Max(1, far.Y - origin.Y)));
+            }
+
+            if (list.Count > 0)
+            {
+                return list.ToArray();
+            }
+        }
+        catch (Exception)
+        {
+            // 读不到显示器时退回虚拟屏幕，避免启动即崩。
+        }
+
+        return [ReadVirtualScreen()];
+    }
+
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
     {
-        Dispatcher.InvokeAsync(CenterOnPrimaryScreen);
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (_userPlaced)
+            {
+                KeepCustomPlacementOnScreen();
+                return;
+            }
+
+            CenterOnPrimaryScreen();
+        });
     }
 }

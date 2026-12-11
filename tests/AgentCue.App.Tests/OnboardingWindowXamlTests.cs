@@ -51,10 +51,10 @@ public class OnboardingWindowXamlTests
         var zh = new LocalizationService("zh-CN", regionHint: () => "zh-CN");
         var en = new LocalizationService("en-US", regionHint: () => "en-US");
         Assert.Equal(
-            "Claude Code、Cursor、OpenCode 支持实时显示「运行中」状态；WorkBuddy、Codex 及 Chrome / Edge 网页端 AI（Gemini / ChatGPT / Claude / DeepSeek）受限于原软件机制，暂不支持捕获「运行中」状态，仅在任务完成或等待确认时提醒上岛。",
+            "Claude Code、Cursor、OpenCode、Antigravity 支持实时显示「运行中」状态；WorkBuddy、Codex 及 Chrome / Edge 网页端 AI（Gemini / ChatGPT / Claude / DeepSeek）受限于原软件机制，暂不支持捕获「运行中」状态，仅在任务完成或等待确认时提醒上岛。",
             zh.Get("Onboarding.CapabilityNotice"));
         Assert.Equal(
-            "Claude Code, Cursor, and OpenCode support real-time Running tracking. Due to upstream platform limitations, WorkBuddy, Codex, and Chrome/Edge Web AI (Gemini / ChatGPT / Claude / DeepSeek) do not report Running status and will notify you only when Completed or Action Required.",
+            "Claude Code, Cursor, OpenCode, and Antigravity support real-time Running tracking. Due to upstream platform limitations, WorkBuddy, Codex, and Chrome/Edge Web AI (Gemini / ChatGPT / Claude / DeepSeek) do not report Running status and will notify you only when Completed or Action Required.",
             en.Get("Onboarding.CapabilityNotice"));
 
         var zhKeys = LocalizationService.KeysFor("zh-CN").ToHashSet(StringComparer.Ordinal);

@@ -1,4 +1,5 @@
 using AgentCue.Collectors.Notifications;
+using AgentCue.Core.Models;
 
 namespace AgentCue.Collectors.Tests;
 
@@ -132,6 +133,27 @@ public class ToastPayloadParserTests
 
         Assert.Equal(ToastMatchKind.Accepted, result.Kind);
         Assert.Equal("deepseek", result.Toast!.SourceId);
+    }
+
+    [Fact]
+    public void AntigravityAppId_MatchesWithoutKeywordInCallerList()
+    {
+        // 实机词表可能还没有 antigravity；应用标识本身必须能命中。
+        var parser = new ToastPayloadParser(["cursor", "workbuddy"]);
+        var completed = parser.Parse(
+            "electron.app.Antigravity",
+            Toast("<text>Review the diff</text><text>Agent finished the edit</text>"));
+
+        Assert.Equal(ToastMatchKind.Accepted, completed.Kind);
+        Assert.Equal("antigravity", completed.Toast!.SourceId);
+        Assert.Equal("antigravity", completed.Toast.RoutePayload["appHint"]);
+        Assert.Equal(AgentTaskKind.Completed, completed.Toast.Kind);
+        Assert.Equal("Review the diff", completed.Toast.Title);
+
+        var waiting = parser.Parse(
+            "electron.app.Antigravity",
+            Toast("<text>Antigravity</text><text>等待确认</text>"));
+        Assert.Equal(AgentTaskKind.ActionRequired, waiting.Toast!.Kind);
     }
 
     private static string Toast(string inner)

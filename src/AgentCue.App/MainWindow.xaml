@@ -15,6 +15,9 @@
         WindowStartupLocation="Manual"
         Opacity="0"
         Focusable="True"
+        PreviewMouseLeftButtonDown="OnPreviewMouseLeftButtonDown"
+        PreviewMouseMove="OnPreviewMouseMove"
+        PreviewMouseLeftButtonUp="OnPreviewMouseLeftButtonUp"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Display"
@@ -217,6 +220,7 @@
             动画全部 Storyboard 无限循环，无 CPU 轮询。
         -->
         <Grid x:Name="IdleBarHost" Width="120" Height="6"
+              ToolTip="{Binding IdleHint}"
               Visibility="{Binding VisualState, Converter={StaticResource StateVisibility}, ConverterParameter=Idle}">
             <Grid.Clip>
                 <RectangleGeometry Rect="0,0,120,6" RadiusX="3" RadiusY="3"/>
@@ -263,6 +267,7 @@
             空闲态不启动任何动画。
         -->
         <Grid x:Name="PillHost" Width="280" Height="34" Cursor="Hand"
+              ToolTip="{Binding PillHint}"
               MouseLeftButtonUp="OnPillClicked"
               Visibility="{Binding VisualState, Converter={StaticResource StateVisibility}, ConverterParameter=Pill}">
 
@@ -321,13 +326,13 @@
                                     BorderBrush="{Binding PillStatusKind, Converter={StaticResource StatusBrush}, ConverterParameter=glow}"/>
                             <Border Margin="3" CornerRadius="6"
                                     Background="{Binding PillStatusKind, Converter={StaticResource StatusBrush}}"/>
-                            <TextBlock Text="{Binding BadgeText}" Foreground="#FF041018" FontSize="10" FontWeight="Bold"
+                            <TextBlock x:Name="PillBadgeText" Text="{Binding BadgeText}" Foreground="#FF041018" FontSize="10" FontWeight="Bold"
                                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Grid>
 
-                        <TextBlock Grid.Column="1" Text="{Binding PillCaption}" Foreground="#FFF5F8FC" FontSize="12.5"
+                        <TextBlock x:Name="PillCaptionText" Grid.Column="1" Text="{Binding PillCaption}" Foreground="#FFF5F8FC" FontSize="12.5"
                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock Grid.Column="2" Text="{Binding LatestChannelLabel}" Margin="8,0,12,0" FontSize="11"
+                        <TextBlock x:Name="PillChannelText" Grid.Column="2" Text="{Binding LatestChannelLabel}" Margin="8,0,12,0" FontSize="11"
                                    FontWeight="SemiBold" VerticalAlignment="Center"
                                    Foreground="{Binding LatestSourceId, Converter={StaticResource ChannelBrush}}"/>
                     </Grid>
@@ -335,22 +340,46 @@
             </Border>
         </Grid>
 
-        <Border Width="340" MaxHeight="360" CornerRadius="18" BorderThickness="1" BorderBrush="#773DDCFF" Padding="8,8,8,6"
+        <Border Width="340" MaxHeight="360" CornerRadius="18" BorderThickness="1" BorderBrush="#773DDCFF"
                 Visibility="{Binding VisualState, Converter={StaticResource StateVisibility}, ConverterParameter=Expanded}">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="Padding" Value="8,8,8,6"/>
+                    <Style.Triggers>
+                        <!-- 空队列只留紧凑框体，高度落在 44–52px。 -->
+                        <DataTrigger Binding="{Binding IsQueueEmpty}" Value="True">
+                            <Setter Property="Padding" Value="0"/>
+                            <Setter Property="Height" Value="48"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
             <Border.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                     <GradientStop Color="#F51A1E2A" Offset="0"/>
                     <GradientStop Color="#F0101218" Offset="1"/>
                 </LinearGradientBrush>
             </Border.Background>
+            <Grid>
             <DockPanel LastChildFill="True">
-                <Grid DockPanel.Dock="Top" Margin="6,2,4,8">
+                <Grid x:Name="ExpandedHeader" DockPanel.Dock="Top" Margin="6,2,4,8" Background="Transparent">
+                    <Grid.Style>
+                        <Style TargetType="Grid">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsQueueEmpty}" Value="True">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Grid.Style>
                     <TextBlock Text="{Binding HeaderText}" Foreground="#FFF4F7FB" FontSize="13" FontWeight="SemiBold"
                                VerticalAlignment="Center"/>
                     <Button Content="{Binding ClearAllLabel}" HorizontalAlignment="Right" Style="{StaticResource GhostButton}"
-                            Command="{Binding ClearAllCommand}"/>
+                            Command="{Binding ClearAllCommand}"
+                            Visibility="{Binding HasPendingTasks, Converter={StaticResource BoolVisibility}}"/>
                 </Grid>
-                <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              Visibility="{Binding HasPendingTasks, Converter={StaticResource BoolVisibility}}">
                     <ItemsControl ItemsSource="{Binding Tasks}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type models:AgentTaskEvent}">
@@ -456,6 +485,16 @@
                     </ItemsControl>
                 </ScrollViewer>
             </DockPanel>
+            <!-- 空队列：铺满气泡的透明拖拽面，顶部只留一条抓手。 -->
+            <Grid Background="Transparent"
+                  Visibility="{Binding IsQueueEmpty, Converter={StaticResource BoolVisibility}}">
+                <Border Width="32" Height="3" CornerRadius="1.5"
+                        HorizontalAlignment="Center" VerticalAlignment="Top"
+                        Margin="0,10,0,0"
+                        Background="#66FFFFFF"
+                        IsHitTestVisible="False"/>
+            </Grid>
+            </Grid>
         </Border>
     </Grid>
 </Window>

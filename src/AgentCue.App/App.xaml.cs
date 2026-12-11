@@ -183,7 +183,8 @@ public partial class App : Application
                     localization);
             }
 
-            _window = new MainWindow(viewModel);
+            _window = new MainWindow(viewModel, PersistIslandPosition);
+            _window.RestorePlacement(rules.WindowLeft, rules.WindowTop);
             MainWindow = _window;
             _tray = new TrayIconService(
                 viewModel,
@@ -321,6 +322,32 @@ public partial class App : Application
             report.SystemToastDisabled ? pending : ready,
             report.AnyHookEnabled ? ready : pending,
             report.AnyBrowserAuthorizedAiSite ? ready : pending);
+    }
+
+    private void PersistIslandPosition(double? left, double? top)
+    {
+        var rules = _rules;
+        var paths = _paths;
+        if (rules is null || paths is null)
+        {
+            return;
+        }
+
+        if (Nullable.Equals(rules.WindowLeft, left) && Nullable.Equals(rules.WindowTop, top))
+        {
+            return;
+        }
+
+        rules.WindowLeft = left;
+        rules.WindowTop = top;
+        try
+        {
+            new ConfigLoader().Save(paths.RulesFilePath, rules);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine("[AgentCue] persist island position failed: " + ex);
+        }
     }
 
     private void MarkOnboardingCompleted()

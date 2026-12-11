@@ -226,10 +226,10 @@ public class HookRemovalTests
         using var temp = new TempDir();
         var integrator = new AgentHookIntegrator(Path.Combine(temp.Path, "AgentCue.App.exe"), temp.Path, _ => { });
 
-        // 完全是空目录：四类工具都不存在，清理必须不抛异常且全部 clean。
+        // 完全是空目录：各类工具都不存在，清理必须不抛异常且全部 clean。
         var results = integrator.RemoveAll();
 
-        Assert.Equal(4, results.Count);
+        Assert.Equal(5, results.Count);
         Assert.All(results, result => Assert.EndsWith(":clean", result, StringComparison.Ordinal));
         Assert.Empty(Directory.GetDirectories(temp.Path));
     }

@@ -80,6 +80,20 @@ public sealed class TerminalWindowActivator : ITargetActivator
             return Task.FromResult(_activate(scored));
         }
 
+        // 2b) CLI 来源在句柄和标题都对不上时，回退到最近活跃的终端主窗口（枚举顺序即 Z 序）。
+        var sourceId = NormalizeSource(Read(payload, "sourceId") ?? Read(payload, "SourceId"));
+        if (IsCliSource(sourceId))
+        {
+            var recent = windows.FirstOrDefault(window =>
+                window.Hwnd != IntPtr.Zero
+                && !IsExcluded(window.ProcessName)
+                && WorkspaceWindowActivator.IsTerminalProcess(window.ProcessName));
+            if (recent.Hwnd != IntPtr.Zero)
+            {
+                return Task.FromResult(_activate(recent.Hwnd));
+            }
+        }
+
         // 3) 兜底：通用 app-window 逻辑。
         var fallbackPayload = BuildFallbackPayload(payload);
         var hwnd = AppWindowActivator.SelectWindow(windows, fallbackPayload);
@@ -101,13 +115,15 @@ public sealed class TerminalWindowActivator : ITargetActivator
         var terminalProcess = NormalizeProcessName(Read(payload, "terminalProcess"));
         var workspaceLeaf = LeafName(Read(payload, "workspacePath"));
         var sourceId = NormalizeSource(Read(payload, "sourceId") ?? Read(payload, "SourceId"));
+        var openEnded = terminalPid is null && terminalProcess.Length == 0;
+        var cliSource = IsCliSource(sourceId);
 
         var candidates = windows
             .Where(window => window.Hwnd != IntPtr.Zero && !IsExcluded(window.ProcessName))
             .Where(window =>
-                terminalPid is null && terminalProcess is null
-                || terminalPid is not null && window.ProcessId == terminalPid
-                || terminalPid is null && ProcessNameMatches(window.ProcessName, terminalProcess))
+                !openEnded && (terminalPid is not null && window.ProcessId == terminalPid
+                    || terminalPid is null && ProcessNameMatches(window.ProcessName, terminalProcess))
+                || openEnded && (!cliSource || WorkspaceWindowActivator.IsTerminalProcess(window.ProcessName)))
             .ToArray();
 
         // 只筛出 1 个候选窗口：直接命中，这是"独立 PowerShell / 单窗终端"的常见情形。
@@ -230,6 +246,11 @@ public sealed class TerminalWindowActivator : ITargetActivator
         }
 
         return fallback;
+    }
+
+    private static bool IsCliSource(string sourceId)
+    {
+        return sourceId is "claude" or "opencode" or "codex";
     }
 
     /// <summary>CLI 厂商 → 它在 Windows 上最可能的窗口宿主进程名。</summary>

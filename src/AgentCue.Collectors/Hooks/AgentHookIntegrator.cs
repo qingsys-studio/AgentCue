@@ -79,6 +79,7 @@ public sealed class AgentHookIntegrator
             Run("cursor", TryIntegrateCursor),
             Run("claude", TryIntegrateClaudeCode),
             Run("codex", TryIntegrateCodex),
+            Run("antigravity", TryIntegrateAntigravity),
             RunOpenCode()
         };
         return results;
@@ -89,6 +90,14 @@ public sealed class AgentHookIntegrator
     public string ClaudeSettingsPath => Path.Combine(_userProfile, ".claude", "settings.json");
 
     public string CodexConfigPath => Path.Combine(_userProfile, ".codex", "config.toml");
+
+    /// <summary>
+    /// Antigravity 全局钩子。官方文档的位置是 <c>~/.gemini/config/hooks.json</c>，
+    /// 不是 <c>settings.json</c>（CLI 明确不从 settings 加载钩子）。
+    /// </summary>
+    public string AntigravityHooksPath => Path.Combine(_userProfile, ".gemini", "config", "hooks.json");
+
+    public const string AntigravityHookName = "agentcue";
 
     public string BuildEmitCommand(string source, string route, string windowHint)
     {
@@ -137,6 +146,18 @@ public sealed class AgentHookIntegrator
     public string BuildCursorRunningCommand()
     {
         return BuildEmitCommand("cursor", "workspace", "Cursor") + " --kind " + AgentTaskKind.Running;
+    }
+
+    /// <summary>Antigravity <c>PreInvocation</c>：模型调用前上报 running。</summary>
+    public string BuildAntigravityRunningCommand()
+    {
+        return BuildEmitCommand("antigravity", "workspace", "Antigravity") + " --kind " + AgentTaskKind.Running;
+    }
+
+    /// <summary>Antigravity <c>Stop</c>：执行循环结束时上报 completed。</summary>
+    public string BuildAntigravityCompletedCommand()
+    {
+        return BuildEmitCommand("antigravity", "workspace", "Antigravity");
     }
 
     public static string? TryReadCommand(JsonNode? node)
@@ -779,6 +800,7 @@ public sealed class AgentHookIntegrator
             RemoveOne("cursor", () => RemoveStopHook(CursorHooksPath, rewriteWhenEmpty: false)),
             RemoveOne("claude", () => RemoveStopHook(ClaudeSettingsPath, rewriteWhenEmpty: false)),
             RemoveOne("codex", RemoveCodexNotify),
+            RemoveOne("antigravity", RemoveAntigravityHooks),
             RemoveOne("opencode", RemoveOpenCodePlugin)
         ];
     }
@@ -1038,6 +1060,204 @@ public sealed class AgentHookIntegrator
         }
 
         WriteTempThenMove(path, root.ToJsonString(WriteOptions));
+    }
+
+    /// <summary>
+    /// Antigravity 官方钩子：仅当本机已经有 Gemini / Antigravity 配置目录时才写入。
+    /// <c>PreInvocation</c> 上报 running，<c>Stop</c> 上报 completed。内容不变时不落盘。
+    /// </summary>
+    private bool TryIntegrateAntigravity()
+    {
+        if (!IsAntigravityInstalled())
+        {
+            return false;
+        }
+
+        var path = AntigravityHooksPath;
+        var running = BuildAntigravityRunningCommand();
+        var completed = BuildAntigravityCompletedCommand();
+        var existed = File.Exists(path);
+        JsonObject root;
+        if (!existed)
+        {
+            root = new JsonObject();
+        }
+        else
+        {
+            var parsed = ParseJsonObject(path);
+            if (parsed is null)
+            {
+                _log("antigravity hooks.json 解析失败，已跳过写入");
+                return false;
+            }
+
+            root = parsed;
+        }
+
+        if (root[AntigravityHookName] is not null && root[AntigravityHookName] is not JsonObject)
+        {
+            _log("antigravity agentcue 节点不是对象，已中止写入");
+            return false;
+        }
+
+        var created = root[AntigravityHookName] is not JsonObject;
+        var hook = root[AntigravityHookName] as JsonObject ?? new JsonObject();
+        if (!TryEnsureDirectCommand(hook, "PreInvocation", running, out var runningChanged))
+        {
+            return false;
+        }
+
+        if (!TryEnsureDirectCommand(hook, "Stop", completed, out var stopChanged))
+        {
+            return false;
+        }
+
+        if (created)
+        {
+            root[AntigravityHookName] = hook;
+        }
+
+        if (!created && !runningChanged && !stopChanged && existed)
+        {
+            return true;
+        }
+
+        WriteJson(path, root, existed);
+        return true;
+    }
+
+    /// <summary>
+    /// 在 Antigravity 的事件数组里幂等放上一条 AgentCue 命令。
+    /// 用户自己的命令保留；过期的 AgentCue 命令换成当前可执行文件路径。
+    /// </summary>
+    private bool TryEnsureDirectCommand(JsonObject hook, string eventKey, string command, out bool changed)
+    {
+        changed = false;
+        JsonArray array;
+        if (hook[eventKey] is null)
+        {
+            array = new JsonArray();
+            hook[eventKey] = array;
+            changed = true;
+        }
+        else if (hook[eventKey] is JsonArray existing)
+        {
+            array = existing;
+        }
+        else
+        {
+            _log("antigravity " + eventKey + " 不是数组，已中止写入");
+            return false;
+        }
+
+        var foundDesired = false;
+        for (var i = array.Count - 1; i >= 0; i--)
+        {
+            if (array[i] is not JsonObject entry)
+            {
+                continue;
+            }
+
+            var current = TryReadCommand(entry);
+            if (!IsAgentCueCommand(current))
+            {
+                continue;
+            }
+
+            if (!foundDesired && string.Equals(current, command, StringComparison.Ordinal))
+            {
+                foundDesired = true;
+                continue;
+            }
+
+            array.RemoveAt(i);
+            changed = true;
+        }
+
+        if (!foundDesired)
+        {
+            array.Add(new JsonObject
+            {
+                ["type"] = CommandHookType,
+                ["command"] = command
+            });
+            changed = true;
+        }
+
+        return true;
+    }
+
+    private bool IsAntigravityInstalled()
+    {
+        return Directory.Exists(Path.Combine(_userProfile, ".gemini"))
+            || Directory.Exists(Path.Combine(_userProfile, ".antigravity"))
+            || Directory.Exists(Path.Combine(_userProfile, "AppData", "Roaming", "Antigravity"));
+    }
+
+    /// <summary>只摘掉 AgentCue 自己的 Antigravity 钩子，其它钩子名称原样保留。</summary>
+    private bool RemoveAntigravityHooks()
+    {
+        var path = AntigravityHooksPath;
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        var root = ParseJsonObject(path);
+        if (root is null)
+        {
+            _log("antigravity hooks.json 解析失败，已跳过清理");
+            return false;
+        }
+
+        if (root[AntigravityHookName] is not JsonObject hook)
+        {
+            return false;
+        }
+
+        var removed = false;
+        foreach (var key in new[] { "PreInvocation", "Stop" })
+        {
+            if (hook[key] is not JsonArray array)
+            {
+                continue;
+            }
+
+            for (var i = array.Count - 1; i >= 0; i--)
+            {
+                if (array[i] is not JsonObject entry)
+                {
+                    continue;
+                }
+
+                var command = TryReadCommand(entry);
+                if (!IsAgentCueCommand(command))
+                {
+                    continue;
+                }
+
+                array.RemoveAt(i);
+                removed = true;
+            }
+
+            if (array.Count == 0)
+            {
+                hook.Remove(key);
+            }
+        }
+
+        if (!removed)
+        {
+            return false;
+        }
+
+        if (hook.Count == 0)
+        {
+            root.Remove(AntigravityHookName);
+        }
+
+        WriteJson(path, root, backup: true);
+        return true;
     }
 
     private bool TryIntegrateCodex()

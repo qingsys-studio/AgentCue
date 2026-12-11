@@ -52,6 +52,19 @@ public sealed class RulesConfig
     [JsonPropertyName("CheckUpdatesOnStartup")]
     public bool CheckUpdatesOnStartup { get; set; } = true;
 
+    /// <summary>
+    /// 灵动岛自定义横坐标（DIP）。<c>null</c> 表示仍使用主屏顶部居中，
+    /// 序列化时省略，旧的 <c>rules.json</c> 不受影响。
+    /// </summary>
+    [JsonPropertyName("WindowLeft")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? WindowLeft { get; set; }
+
+    /// <summary>灵动岛自定义纵坐标（DIP）。<c>null</c> 表示主屏顶部居中。</summary>
+    [JsonPropertyName("WindowTop")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? WindowTop { get; set; }
+
     [JsonPropertyName("NotificationKeywords")]
     public List<string> NotificationKeywords { get; set; } = new()
     {
@@ -67,7 +80,8 @@ public sealed class RulesConfig
         "qwen",
         "doubao",
         "perplexity",
-        "poe"
+        "poe",
+        "antigravity"
     };
 
     public static RulesConfig CreateDefault()

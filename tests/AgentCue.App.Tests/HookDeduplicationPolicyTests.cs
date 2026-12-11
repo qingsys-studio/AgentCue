@@ -47,6 +47,18 @@ public class HookDeduplicationPolicyTests
         Assert.Single(collector.CompletedOnlySuppressedAppIds);
     }
 
+    [Fact]
+    public void AntigravityHookActive_SuppressesCompletedOnly()
+    {
+        var collector = CreateCollector();
+
+        CollectorHostService.ApplyHookDeduplication(collector, ["antigravity:ok", "cursor:skipped"]);
+
+        Assert.True(collector.IsCompletedOnlySuppressed(CollectorHostService.AntigravityPrimaryId));
+        Assert.False(collector.IsIgnored(CollectorHostService.AntigravityPrimaryId));
+        Assert.False(collector.IsCompletedOnlySuppressed(CollectorHostService.CursorPrimaryId));
+    }
+
     private static WindowsNotificationCollector CreateCollector()
     {
         return new WindowsNotificationCollector(

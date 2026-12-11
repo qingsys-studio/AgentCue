@@ -317,17 +317,42 @@ public sealed class TaskQueueEngine
     /// 因此：新事件的 <see cref="AgentTaskEvent.RouteType"/> 精度低于现存卡片时，
     /// 保留原路由与原载荷，仅更新标题、副标题、Kind、时间戳等语义字段；
     /// 精度更高或相同时，整体采用新事件。
+    /// 例外：来源优先级更高的卡片（例如 Cursor 相对 Claude）不被低优先级来源的
+    /// 更高精度路由（例如 CLI 回溯到的 hwnd）抢走，否则编辑器卡片会改去激活终端。
+    /// 单独的 CLI 卡片没有更高优先级的现存事件，仍保留自己的 hwnd 路由。
     /// </para>
     /// </summary>
     private static AgentTaskEvent MergeEvent(AgentTaskEvent existing, AgentTaskEvent incoming)
     {
-        var merged = RoutePrecision(incoming.RouteType) < RoutePrecision(existing.RouteType)
-            ? incoming with
+        var existingPriority = SourcePriority(existing.SourceId);
+        var incomingPriority = SourcePriority(incoming.SourceId);
+
+        AgentTaskEvent merged;
+        if (existingPriority > incomingPriority && RoutePrecision(existing.RouteType) > 0)
+        {
+            merged = incoming with
+            {
+                SourceId = existing.SourceId,
+                RouteType = existing.RouteType,
+                RoutePayload = new Dictionary<string, string>(existing.RoutePayload)
+            };
+        }
+        else if (incomingPriority > existingPriority && RoutePrecision(incoming.RouteType) > 0)
+        {
+            merged = incoming;
+        }
+        else if (RoutePrecision(incoming.RouteType) < RoutePrecision(existing.RouteType))
+        {
+            merged = incoming with
             {
                 RouteType = existing.RouteType,
                 RoutePayload = new Dictionary<string, string>(existing.RoutePayload)
-            }
-            : incoming;
+            };
+        }
+        else
+        {
+            merged = incoming;
+        }
 
         if (SourcePriority(merged.SourceId) < SourcePriority(existing.SourceId))
         {

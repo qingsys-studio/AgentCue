@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -32,11 +34,16 @@ public static class EmitCommandHandler
         string? inputJson = null,
         HttpClient? http = null,
         AppPaths? paths = null,
-        Func<TerminalContextDetector.TerminalContext>? detectTerminal = null)
+        Func<TerminalContextDetector.TerminalContext>? detectTerminal = null,
+        Func<IntPtr?>? captureAncestorHwnd = null)
     {
         try
         {
-            var payload = BuildPayload(args, inputJson, ResolveTerminalContext(args, detectTerminal));
+            var payload = BuildPayload(
+                args,
+                inputJson,
+                ResolveTerminalContext(args, detectTerminal),
+                ResolveAncestorHwnd(args, captureAncestorHwnd));
             if (payload is null)
             {
                 return 0;
@@ -112,7 +119,8 @@ public static class EmitCommandHandler
     public static JsonObject? BuildPayload(
         IReadOnlyList<string> args,
         string? inputJson,
-        TerminalContextDetector.TerminalContext? terminal)
+        TerminalContextDetector.TerminalContext? terminal,
+        IntPtr? ancestorHwnd = null)
     {
         var options = ParseArgs(args);
         var stdin = ParseJson(inputJson);
@@ -120,12 +128,21 @@ public static class EmitCommandHandler
         var source = FirstNonEmpty(options.GetValueOrDefault("source"), "emit");
         var route = FirstNonEmpty(options.GetValueOrDefault("route"), "app-window");
 
-        // 终端线索一条都没抓到（父进程已退出、非交互式宿主等）时，
-        // 退回 app-window 路由：至少还能靠进程名把提醒点回某个终端，
-        // 比让整张卡片点了没反应要好。
-        if (route.Equals("terminal", StringComparison.OrdinalIgnoreCase) && terminal is not null && !terminal.HasProcessHint)
+        // 显式 --hwnd 优先。否则在 terminal 路由且调用方传入了可见祖先窗口时，
+        // 把路由升级为 hwnd（精度 4），点击时直接激活那个宿主窗口。
+        // ancestorHwnd 为 Zero 表示已经回溯过但没找到，保留 terminal 与工作区路径。
+        var hwndRoute = TryReadExplicitHwnd(options);
+        if (hwndRoute is null
+            && route.Equals("terminal", StringComparison.OrdinalIgnoreCase)
+            && ancestorHwnd is IntPtr ancestor
+            && ancestor != IntPtr.Zero)
         {
-            route = "app-window";
+            hwndRoute = ancestor.ToInt64();
+        }
+
+        if (hwndRoute is > 0)
+        {
+            route = "hwnd";
         }
 
         var windowHint = FirstNonEmpty(options.GetValueOrDefault("window-hint"), SourceHint(source));
@@ -135,10 +152,12 @@ public static class EmitCommandHandler
             terminal?.WorkspacePath);
         var title = FirstNonEmpty(options.GetValueOrDefault("title"), ExtractTitle(stdin, workspace));
         var kind = ResolveKind(options);
+        var titleIsFallback = false;
         if (string.IsNullOrWhiteSpace(title))
         {
             // 执行中 / 待确认都不能谎报"任务已完成"，否则卡片文案自相矛盾。
             title = DefaultTitleForKind(kind);
+            titleIsFallback = true;
         }
 
         var session = ExtractSession(stdin);
@@ -168,7 +187,19 @@ public static class EmitCommandHandler
             }
         };
 
-        if (route.Equals("app-window", StringComparison.OrdinalIgnoreCase))
+        if (titleIsFallback)
+        {
+            payload["RoutePayload"]![AgentTaskEvent.TitleFallbackKey] = kind;
+        }
+
+        if (route.Equals("hwnd", StringComparison.OrdinalIgnoreCase))
+        {
+            if (hwndRoute is long hwndValue && hwndValue > 0)
+            {
+                payload["RoutePayload"]!["hwnd"] = hwndValue.ToString(CultureInfo.InvariantCulture);
+            }
+        }
+        else if (route.Equals("app-window", StringComparison.OrdinalIgnoreCase))
         {
             payload["RoutePayload"]!["appHint"] = windowHint;
             payload["RoutePayload"]!["titleHint"] = title;
@@ -206,7 +237,7 @@ public static class EmitCommandHandler
 
         if (AgentTaskKind.IsActionRequired(kind))
         {
-            return "等待确认";
+            return LocalizedDefault("State.ActionRequired");
         }
 
         return LocalizedDefault("Emit.CompletedTitle");
@@ -244,6 +275,269 @@ public static class EmitCommandHandler
             routePayload["terminalProcess"] = terminal.TerminalProcess;
         }
     }
+
+    /// <summary>向上回溯祖先进程的最大层数，防止父进程环死循环。</summary>
+    public const int MaxAncestorWindowDepth = 8;
+
+    /// <summary>父进程树上的一个节点。测试用假链注入，生产环境由 Toolhelp 快照填充。</summary>
+    public readonly record struct AncestorProcessNode(
+        int ProcessId,
+        int ParentProcessId,
+        string Name,
+        IntPtr MainWindowHandle,
+        bool WindowVisible);
+
+    /// <summary>
+    /// 从 <paramref name="startProcessId"/> 沿父链向上，最多 <see cref="MaxAncestorWindowDepth"/> 层。
+    /// 返回第一个主窗口句柄非零且可见的节点；整条链都没有、遇到环或查不到父进程时返回 <c>null</c>。
+    /// </summary>
+    public static IntPtr? FindVisibleAncestorWindow(int startProcessId, Func<int, AncestorProcessNode?> lookup)
+    {
+        ArgumentNullException.ThrowIfNull(lookup);
+        var visited = new HashSet<int>();
+        var current = startProcessId;
+        for (var depth = 0; depth < MaxAncestorWindowDepth && current > 0; depth++)
+        {
+            if (!visited.Add(current))
+            {
+                return null;
+            }
+
+            AncestorProcessNode? node;
+            try
+            {
+                node = lookup(current);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+
+            if (node is null)
+            {
+                return null;
+            }
+
+            var snapshot = node.Value;
+            if (snapshot.MainWindowHandle != IntPtr.Zero && snapshot.WindowVisible)
+            {
+                return snapshot.MainWindowHandle;
+            }
+
+            if (snapshot.ParentProcessId == current)
+            {
+                return null;
+            }
+
+            current = snapshot.ParentProcessId;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 用 <c>CreateToolhelp32Snapshot</c> 读取父进程，再取第一个可见 <c>MainWindowHandle</c>。
+    /// 跳过 AgentCue 自身与资源管理器，避免把点击焦点拉回灵动岛或桌面。
+    /// 任何失败都返回 <c>null</c>，调用方保留原来的 terminal 路由。
+    /// </summary>
+    internal static IntPtr? CaptureVisibleAncestorWindow(int? startProcessId = null)
+    {
+        Dictionary<int, ParentLink> parents;
+        try
+        {
+            parents = ReadParentProcessMap();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+
+        var start = startProcessId ?? Environment.ProcessId;
+        return FindVisibleAncestorWindow(start, pid =>
+        {
+            if (!parents.TryGetValue(pid, out var link))
+            {
+                return null;
+            }
+
+            var hwnd = TryReadMainWindow(pid);
+            var visible = hwnd != IntPtr.Zero
+                && SafeIsWindowVisible(hwnd)
+                && !IsNeverFocusProcess(link.Name);
+            return new AncestorProcessNode(pid, link.ParentProcessId, link.Name, hwnd, visible);
+        });
+    }
+
+    private readonly record struct ParentLink(int ParentProcessId, string Name);
+
+    private static IntPtr? ResolveAncestorHwnd(IReadOnlyList<string> args, Func<IntPtr?>? capture)
+    {
+        var options = ParseArgs(args);
+        if (TryReadExplicitHwnd(options) is not null)
+        {
+            return null;
+        }
+
+        var route = FirstNonEmpty(options.GetValueOrDefault("route"), "app-window");
+        if (!route.Equals("terminal", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        try
+        {
+            var hwnd = capture is null ? CaptureVisibleAncestorWindow() : capture();
+            return hwnd is null || hwnd == IntPtr.Zero ? IntPtr.Zero : hwnd;
+        }
+        catch (Exception)
+        {
+            return IntPtr.Zero;
+        }
+    }
+
+    /// <summary>解析 <c>--hwnd</c>。支持十进制与 <c>0x</c> 十六进制；裸标志（值为 true）视为未传入。</summary>
+    private static long? TryReadExplicitHwnd(IReadOnlyDictionary<string, string> options)
+    {
+        if (!options.TryGetValue("hwnd", out var text) || string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        var value = text.Trim();
+        if (value.Equals("true", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        if (value.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            && long.TryParse(value.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var hex)
+            && hex > 0)
+        {
+            return hex;
+        }
+
+        if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) && number > 0)
+        {
+            return number;
+        }
+
+        return null;
+    }
+
+    private static Dictionary<int, ParentLink> ReadParentProcessMap()
+    {
+        var map = new Dictionary<int, ParentLink>();
+        var snapshot = CreateToolhelp32Snapshot(Th32CsSnapProcess, 0);
+        if (snapshot == IntPtr.Zero || snapshot == new IntPtr(-1))
+        {
+            return map;
+        }
+
+        try
+        {
+            var entry = new ProcessEntry32 { dwSize = (uint)Marshal.SizeOf<ProcessEntry32>() };
+            if (!Process32First(snapshot, ref entry))
+            {
+                return map;
+            }
+
+            do
+            {
+                var pid = unchecked((int)entry.th32ProcessID);
+                map[pid] = new ParentLink(unchecked((int)entry.th32ParentProcessID), entry.szExeFile ?? string.Empty);
+                entry.dwSize = (uint)Marshal.SizeOf<ProcessEntry32>();
+            }
+            while (Process32Next(snapshot, ref entry));
+        }
+        finally
+        {
+            CloseHandle(snapshot);
+        }
+
+        return map;
+    }
+
+    private static IntPtr TryReadMainWindow(int processId)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            return process.MainWindowHandle;
+        }
+        catch (Exception)
+        {
+            return IntPtr.Zero;
+        }
+    }
+
+    private static bool SafeIsWindowVisible(IntPtr hwnd)
+    {
+        try
+        {
+            return hwnd != IntPtr.Zero && IsWindowVisible(hwnd);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsNeverFocusProcess(string? processName)
+    {
+        if (string.IsNullOrWhiteSpace(processName))
+        {
+            return false;
+        }
+
+        var name = processName.Trim();
+        var slash = name.LastIndexOfAny(['\\', '/']);
+        if (slash >= 0)
+        {
+            name = name[(slash + 1)..];
+        }
+
+        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            name = name[..^4];
+        }
+
+        return name.Equals("explorer", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("agentcue", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("agentcue.app", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private const uint Th32CsSnapProcess = 0x00000002;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ProcessEntry32
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32First(IntPtr hSnapshot, ref ProcessEntry32 lppe);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32Next(IntPtr hSnapshot, ref ProcessEntry32 lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
 
 
     public static Dictionary<string, string> ParseArgs(IReadOnlyList<string> args)

@@ -21,6 +21,11 @@ internal sealed class CollectorHostService : IAsyncDisposable
 
     private const string CursorHookEnabledResult = "cursor:ok";
 
+    private const string AntigravityHookEnabledResult = "antigravity:ok";
+
+    /// <summary>Antigravity 桌面端通知的 AUMID。实机诊断日志里就是这个值。</summary>
+    internal const string AntigravityPrimaryId = "electron.app.Antigravity";
+
     private readonly TaskQueueEngine _engine;
     private readonly List<IAgentCollector> _collectors;
     private readonly WindowsNotificationCollector _notification;
@@ -148,16 +153,28 @@ internal sealed class CollectorHostService : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(notification);
         ArgumentNullException.ThrowIfNull(hookResults);
-        if (!hookResults.Contains(CursorHookEnabledResult, StringComparer.Ordinal))
+        if (hookResults.Contains(CursorHookEnabledResult, StringComparer.Ordinal))
+        {
+            notification.SuppressCompletedOnly([CursorPrimaryId]);
+            DiagnosticLog.Write(
+                "notification",
+                "cursor hook active: suppress completed toasts only, action-required toasts are released",
+                diagnosticsEnabled);
+        }
+        else
         {
             DiagnosticLog.Write("notification", "cursor hook inactive, wpn fallback enabled", diagnosticsEnabled);
+        }
+
+        if (!hookResults.Contains(AntigravityHookEnabledResult, StringComparer.Ordinal))
+        {
             return;
         }
 
-        notification.SuppressCompletedOnly([CursorPrimaryId]);
+        notification.SuppressCompletedOnly([AntigravityPrimaryId]);
         DiagnosticLog.Write(
             "notification",
-            "cursor hook active: suppress completed toasts only, action-required toasts are released",
+            "antigravity hook active: suppress completed toasts only, action-required toasts are released",
             diagnosticsEnabled);
     }
 

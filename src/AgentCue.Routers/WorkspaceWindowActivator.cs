@@ -246,6 +246,98 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
         return IntPtr.Zero;
     }
 
+    /// <summary>当前可见顶层窗口，顺序与系统 Z 序一致（越靠前越先返回）。</summary>
+    public static IReadOnlyList<DesktopWindow> ListVisibleWindows()
+    {
+        return EnumerateRealWindows();
+    }
+
+    /// <summary>
+    /// 按来源在可见窗口里找主窗口。工作区目录名命中优先；否则前台窗口；再否则 Z 序最顶层。
+    /// </summary>
+    public static DesktopWindow? SelectClientHost(
+        IReadOnlyList<DesktopWindow> windows,
+        string? sourceId,
+        string? workspaceHint,
+        IntPtr foreground)
+    {
+        ArgumentNullException.ThrowIfNull(windows);
+        if (string.IsNullOrWhiteSpace(sourceId))
+        {
+            return null;
+        }
+
+        var source = sourceId.Trim();
+        var candidates = new List<DesktopWindow>();
+        if (EditorProcessBySource.TryGetValue(source, out var process))
+        {
+            foreach (var window in windows)
+            {
+                if (window.Hwnd == IntPtr.Zero)
+                {
+                    continue;
+                }
+
+                var name = NormalizeProcessName(window.ProcessName);
+                if (name is not null && name.Equals(process, StringComparison.OrdinalIgnoreCase))
+                {
+                    candidates.Add(window);
+                }
+            }
+        }
+        else if (CliSources.Contains(source))
+        {
+            foreach (var window in windows)
+            {
+                if (window.Hwnd == IntPtr.Zero || IsExplorer(window.ProcessName))
+                {
+                    continue;
+                }
+
+                if (IsTerminal(window.ProcessName))
+                {
+                    candidates.Add(window);
+                }
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            return null;
+        }
+
+        var leaf = SessionLocator.WorkspaceLeaf(workspaceHint);
+        if (!string.IsNullOrWhiteSpace(leaf) && leaf.Length >= 3)
+        {
+            var titled = new List<DesktopWindow>();
+            foreach (var window in candidates)
+            {
+                if (window.Title.Contains(leaf, StringComparison.OrdinalIgnoreCase))
+                {
+                    titled.Add(window);
+                }
+            }
+
+            if (titled.Count > 0)
+            {
+                candidates = titled;
+            }
+        }
+
+        if (foreground != IntPtr.Zero)
+        {
+            foreach (var window in candidates)
+            {
+                if (window.Hwnd == foreground)
+                {
+                    return window;
+                }
+            }
+        }
+
+        return candidates[0];
+    }
+
     private static IReadOnlyList<DesktopWindow> EnumerateRealWindows()
     {
         return Win32Native.GetVisibleTopLevelWindows()

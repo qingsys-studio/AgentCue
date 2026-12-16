@@ -5,14 +5,12 @@ using AgentCue.Routers;
 namespace AgentCue.App.Services;
 
 /// <summary>
-/// 从已置顶的顶层窗口读取一层有界的 UIA 节点，供 <see cref="SessionNavigator"/> 做会话匹配。
-/// 扫描方负责 250ms 超时；这里每走一个节点都看取消标记，避免超时之后还去点控件。
+/// 从已置顶的顶层窗口读取有界的 UIA 节点，供 <see cref="SessionNavigator"/> 做会话匹配。
+/// Electron 的控件都挂在 Document 下，遍历时把 Document 当容器继续向下走。
+/// 深度与节点上限与 <see cref="SessionTreeWalker"/> 一致；每个节点都看取消标记。
 /// </summary>
 internal static class UiaSessionTree
 {
-    private const int MaxDepth = 8;
-    private const int MaxNodes = 400;
-
     public static IReadOnlyList<SessionNode> Read(IntPtr hwnd, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -36,60 +34,74 @@ internal static class UiaSessionTree
             return [];
         }
 
-        var list = new List<SessionNode>();
-        var queue = new Queue<(AutomationElement Element, int Depth)>();
-        queue.Enqueue((root, 0));
-        var seen = 0;
-        while (queue.Count > 0 && seen < MaxNodes)
+        return SessionTreeWalker.Collect(root, Expand, cancellationToken);
+    }
+
+    private static SessionVisit<AutomationElement> Expand(AutomationElement element, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var controlType = element.Current.ControlType;
+        var name = element.Current.Name ?? string.Empty;
+        var kind = Kind(controlType);
+        var children = ReadChildren(element);
+        if (!IsSessionControl(controlType))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var (element, depth) = queue.Dequeue();
-            seen++;
-
-            ControlType? controlType = null;
-            string name = string.Empty;
-            try
-            {
-                controlType = element.Current.ControlType;
-                name = element.Current.Name ?? string.Empty;
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-
-            if (controlType == ControlType.Document)
-            {
-                continue;
-            }
-
-            if (IsSessionControl(controlType) && !string.IsNullOrWhiteSpace(name))
-            {
-                list.Add(ToNode(element, controlType!, name));
-            }
-
-            if (depth >= MaxDepth)
-            {
-                continue;
-            }
-
-            AutomationElementCollection? children;
-            try
-            {
-                children = element.FindAll(TreeScope.Children, Condition.TrueCondition);
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-
-            foreach (AutomationElement child in children)
-            {
-                queue.Enqueue((child, depth + 1));
-            }
+            return new SessionVisit<AutomationElement>(name, kind, false, false, children, null, null, null);
         }
 
-        return list;
+        return new SessionVisit<AutomationElement>(
+            name,
+            kind,
+            true,
+            IsSelected(element),
+            children,
+            () => TrySelect(element),
+            () => TryInvoke(element),
+            () => ClickCenter(element));
+    }
+
+    private static IReadOnlyList<AutomationElement> ReadChildren(AutomationElement element)
+    {
+        try
+        {
+            var found = element.FindAll(TreeScope.Children, Condition.TrueCondition);
+            var children = new List<AutomationElement>(found.Count);
+            foreach (AutomationElement child in found)
+            {
+                children.Add(child);
+            }
+
+            return children;
+        }
+        catch (Exception)
+        {
+            return [];
+        }
+    }
+
+    private static string Kind(ControlType? controlType)
+    {
+        if (controlType == ControlType.TabItem)
+        {
+            return "TabItem";
+        }
+
+        if (controlType == ControlType.ListItem)
+        {
+            return "ListItem";
+        }
+
+        if (controlType == ControlType.Button)
+        {
+            return "Button";
+        }
+
+        if (controlType == ControlType.Document)
+        {
+            return "Document";
+        }
+
+        return "Other";
     }
 
     private static bool IsSessionControl(ControlType? controlType)
@@ -97,23 +109,6 @@ internal static class UiaSessionTree
         return controlType == ControlType.TabItem
             || controlType == ControlType.ListItem
             || controlType == ControlType.Button;
-    }
-
-    private static SessionNode ToNode(AutomationElement element, ControlType controlType, string name)
-    {
-        var kind = controlType == ControlType.TabItem
-            ? "TabItem"
-            : controlType == ControlType.ListItem
-                ? "ListItem"
-                : "Button";
-        var selected = IsSelected(element);
-        return new SessionNode(
-            name,
-            kind,
-            selected,
-            select: () => TrySelect(element),
-            invoke: () => TryInvoke(element),
-            click: () => ClickCenter(element));
     }
 
     private static bool IsSelected(AutomationElement element)

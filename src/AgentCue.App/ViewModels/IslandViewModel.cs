@@ -49,6 +49,7 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     private bool _hasRunning;
     private bool _hasCompleted;
     private int _runningCount;
+    private int _actionCount;
     private int _readyCount;
     private string _collapsedVisualState = CollapsedIdle;
     private string _pillCaption = string.Empty;
@@ -191,6 +192,9 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>执行中卡片数量。</summary>
     public int RunningCount => _runningCount;
 
+    /// <summary>等待确认卡片数量。</summary>
+    public int ActionRequiredCount => _actionCount;
+
     /// <summary>已完成（非待确认、非执行中）卡片数量。</summary>
     public int ReadyCount => _readyCount;
 
@@ -200,7 +204,7 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     public string CollapsedVisualState => _collapsedVisualState;
 
     /// <summary>
-    /// 收起态胶囊主文案。仅有执行中任务时展示数量（如「2 运行中」），其余沿用最新标题。
+    /// 收起态胶囊主文案。一条任务时显示该任务标题；两条及以上只显示数量大于 0 的状态分段。
     /// </summary>
     public string PillCaption => _pillCaption;
 
@@ -746,6 +750,7 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         var hasRunning = items.Any(item => item.IsRunning);
         var hasCompleted = items.Any(item => !item.IsActionRequired && !item.IsRunning);
         var runningCount = items.Count(item => item.IsRunning);
+        var actionCount = items.Count(item => item.IsActionRequired);
         var readyCount = items.Count(item => !item.IsActionRequired && !item.IsRunning);
         var collapsed = ResolveCollapsedVisualState(hasActionRequired, hasCompleted, hasRunning, items.Count);
 
@@ -757,6 +762,7 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         SetField(ref _hasRunning, hasRunning, nameof(HasRunning));
         SetField(ref _hasCompleted, hasCompleted, nameof(HasCompleted));
         SetField(ref _runningCount, runningCount, nameof(RunningCount));
+        SetField(ref _actionCount, actionCount, nameof(ActionRequiredCount));
         SetField(ref _readyCount, readyCount, nameof(ReadyCount));
         if (SetField(ref _collapsedVisualState, collapsed, nameof(CollapsedVisualState)))
         {
@@ -786,10 +792,30 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
 
     private void RefreshPillCaption()
     {
-        var caption = _collapsedVisualState == AgentTaskKind.Running
-            ? _l10n.Format("Island.RunningCount", _runningCount)
-            : _latestTitle;
+        var caption = _pendingCount >= 2 ? BuildCountSummary() : _latestTitle;
         SetField(ref _pillCaption, caption, nameof(PillCaption));
+    }
+
+    /// <summary>运行中、待确认、已完成里只拼接数量大于 0 的分段。</summary>
+    private string BuildCountSummary()
+    {
+        var parts = new List<string>(3);
+        if (_runningCount > 0)
+        {
+            parts.Add(_l10n.Format("Island.RunningSegment", _runningCount));
+        }
+
+        if (_actionCount > 0)
+        {
+            parts.Add(_l10n.Format("Island.ActionSegment", _actionCount));
+        }
+
+        if (_readyCount > 0)
+        {
+            parts.Add(_l10n.Format("Island.DoneSegment", _readyCount));
+        }
+
+        return string.Join(" · ", parts);
     }
 
     private void SetVisualState(IslandVisualState value)

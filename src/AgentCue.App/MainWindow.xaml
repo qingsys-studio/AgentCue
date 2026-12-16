@@ -266,7 +266,7 @@
               Running：边框 #38BDF8，2.4s 微呼吸，文案展示运行中数量。
             空闲态不启动任何动画。
         -->
-        <Grid x:Name="PillHost" Width="280" Height="34" Cursor="Hand"
+        <Grid x:Name="PillHost" Width="440" Height="34" Cursor="Hand"
               ToolTip="{Binding PillHint}"
               MouseLeftButtonUp="OnPillClicked"
               Visibility="{Binding VisualState, Converter={StaticResource StateVisibility}, ConverterParameter=Pill}">

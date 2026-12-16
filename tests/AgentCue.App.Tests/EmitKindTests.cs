@@ -62,22 +62,22 @@ public class EmitKindTests
     {
         var payload = EmitCommandHandler.BuildPayload(
             ["--emit", "--source", "claude", "--route", "terminal", "--kind", "running"],
-            null,
+            """{ "prompt": "ship the patch" }""",
             emptyTerminal());
 
         Assert.NotNull(payload);
         Assert.Equal(AgentTaskKind.Running, payload!["Kind"]!.GetValue<string>());
         Assert.Equal("Running", payload["State"]!.GetValue<string>());
-        var title = payload["Title"]!.GetValue<string>();
-        Assert.NotEqual("任务已完成", title);
-        Assert.NotEqual("等待确认", title);
-        Assert.Contains(title, new[] { "任务执行中", "Task Running" });
+        Assert.Equal("ship the patch", payload["Title"]!.GetValue<string>());
+        Assert.NotEqual("任务已完成", payload["Title"]!.GetValue<string>());
     }
 
     [Fact]
     public void Running_SupportsEqualsSyntax()
     {
-        var payload = EmitCommandHandler.BuildPayload([.. BaseArgs, "--kind=RUNNING"], null);
+        var payload = EmitCommandHandler.BuildPayload(
+            [.. BaseArgs, "--kind=RUNNING"],
+            """{ "prompt": "ship the patch" }""");
 
         Assert.Equal(AgentTaskKind.Running, payload!["Kind"]!.GetValue<string>());
     }
@@ -154,7 +154,8 @@ public class EmitKindTests
                 ["--emit", "--source", "claude", "--route", "app-window", "--kind", "action-required"],
                 null,
                 http,
-                paths);
+                paths,
+                readAncestorProcessNames: () => []);
 
             Assert.NotNull(handler.LastBody);
             var body = JsonNode.Parse(handler.LastBody!);

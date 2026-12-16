@@ -259,6 +259,29 @@ public sealed class WpnDatabaseNotificationFeedProviderTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task FindMissing_ReturnsOnlyIdsRemovedFromTheTable()
+    {
+        var connection = await OpenWriterAsync();
+        try
+        {
+            await EnsureSchemaAsync(connection);
+            await InsertHandlerAsync(connection, 1, "electron.app.Antigravity");
+            await InsertToastAsync(connection, 1, 101, 1, "<toast/>");
+            await InsertToastAsync(connection, 2, 202, 1, "<toast/>");
+            await using var delete = connection.CreateCommand();
+            delete.CommandText = "DELETE FROM Notification WHERE Id = 101;";
+            await delete.ExecuteNonQueryAsync();
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+        }
+
+        var missing = await CreateProvider().FindMissingAsync([101L, 202L], CancellationToken.None);
+        Assert.Equal([101L], missing.OrderBy(id => id).ToArray());
+    }
+
     private WpnDatabaseNotificationFeedProvider CreateProvider()
     {
         return new WpnDatabaseNotificationFeedProvider(

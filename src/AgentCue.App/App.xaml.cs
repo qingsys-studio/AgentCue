@@ -123,6 +123,13 @@ public partial class App : Application
         base.OnExit(e);
     }
 
+    private static void WriteSessionNavLog(string line)
+    {
+        const string prefix = "[uia] ";
+        var body = line.StartsWith(prefix, StringComparison.Ordinal) ? line[prefix.Length..] : line;
+        DiagnosticLog.Write("uia", body, true);
+    }
+
     private void OnForegroundDwelled(object? sender, ForegroundDwellEventArgs e)
     {
         if (_viewModel is null)
@@ -179,7 +186,9 @@ public partial class App : Application
                     tabSwitcher: new BrowserTabUiaSwitcher(diagnosticsEnabled: rules.EnableDiagnosticsLog)),
                 new TerminalWindowActivator()
             ]);
-            var sessions = new SessionNavigator(UiaSessionTree.Read);
+            var sessions = new SessionNavigator(
+                UiaSessionTree.Read,
+                log: rules.EnableDiagnosticsLog ? WriteSessionNavLog : null);
             var viewModel = new IslandViewModel(
                 engine,
                 Dispatcher,
@@ -200,7 +209,9 @@ public partial class App : Application
                 var host = new CollectorHostService(
                     engine,
                     rules,
-                    openCodePermissionTitle: localization.Get("Hook.PermissionTitle"));
+                    openCodePermissionTitle: localization.Get("Hook.PermissionTitle"),
+                    confirmedResumeSubtitle: () => localization.Get("Emit.ConfirmedResume"),
+                    hostLocator: DesktopHostLookup.Locate);
                 _host = host;
                 await host.StartAsync(CancellationToken.None).ConfigureAwait(true);
                 _environmentCheck = new EnvironmentSelfCheckService(

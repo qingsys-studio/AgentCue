@@ -20,7 +20,7 @@ namespace AgentCue.Collectors.Notifications;
 /// 基线建立失败时会在后续周期自动重试。
 /// </para>
 /// </summary>
-public sealed class WpnDatabaseNotificationFeedProvider : INotificationFeedProvider
+public sealed class WpnDatabaseNotificationFeedProvider : INotificationFeedProvider, INotificationPresenceProbe
 {
     public const string DefaultDatabaseRelativePath = @"Microsoft\Windows\Notifications\wpndatabase.db";
 
@@ -250,6 +250,82 @@ public sealed class WpnDatabaseNotificationFeedProvider : INotificationFeedProvi
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// 返回这批 Id 里已经不在 <c>Notification</c> 表中的那些。
+    /// 库打不开或查询失败时返回空，避免把还在的权限提示误判成已批准。
+    /// </summary>
+    public async Task<IReadOnlyCollection<long>> FindMissingAsync(IReadOnlyCollection<long> ids, CancellationToken ct)
+    {
+        if (ids is null || ids.Count == 0 || !File.Exists(_databasePath))
+        {
+            return [];
+        }
+
+        var wanted = new List<long>(Math.Min(ids.Count, 40));
+        foreach (var id in ids)
+        {
+            if (id <= 0 || wanted.Contains(id))
+            {
+                continue;
+            }
+
+            wanted.Add(id);
+            if (wanted.Count == 40)
+            {
+                break;
+            }
+        }
+
+        if (wanted.Count == 0)
+        {
+            return [];
+        }
+
+        try
+        {
+            await using var connection = await OpenReadOnlyConnectionAsync(ct).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            var names = new string[wanted.Count];
+            for (var i = 0; i < wanted.Count; i++)
+            {
+                names[i] = "$id" + i.ToString(CultureInfo.InvariantCulture);
+                command.Parameters.AddWithValue(names[i], wanted[i]);
+            }
+
+            command.CommandText = "SELECT Id FROM Notification WHERE Id IN (" + string.Join(", ", names) + ");";
+            command.CommandTimeout = CommandTimeoutSeconds;
+            var present = new HashSet<long>();
+            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                if (!reader.IsDBNull(0))
+                {
+                    present.Add(reader.GetInt64(0));
+                }
+            }
+
+            var missing = new List<long>();
+            foreach (var id in wanted)
+            {
+                if (!present.Contains(id))
+                {
+                    missing.Add(id);
+                }
+            }
+
+            return missing;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return [];
+        }
+        catch (Exception ex)
+        {
+            Log("presence failed: " + Describe(ex));
+            return [];
+        }
     }
 
     /// <summary>单调推进基线，避免并发通道把水位回退。</summary>

@@ -205,6 +205,39 @@ public class ToastKindClassificationTests
         Assert.Equal(AgentTaskKind.ActionRequired, result.Toast!.Kind);
     }
 
+    [Fact]
+    public void AntigravityPermission_MentioningGemini_StaysDesktopActionRequired()
+    {
+        var xml = Toast("<text>Requesting your permission:</text><text>Gemini wants access. Please confirm this edit.</text>");
+        var result = Parser().Parse("electron.app.Antigravity", xml);
+
+        Assert.Equal(ToastMatchKind.Accepted, result.Kind);
+        Assert.Equal("antigravity", result.Reason);
+        Assert.Equal("antigravity", result.Toast!.SourceId);
+        Assert.Equal(AgentTaskKind.ActionRequired, result.Toast.Kind);
+        Assert.Equal(ToastPayloadParser.AppWindowRoute, result.Toast.RouteType);
+        Assert.Equal("antigravity", result.Toast.RoutePayload["appHint"]);
+        Assert.False(result.Toast.RoutePayload.ContainsKey("tabDomain"));
+    }
+
+    [Theory]
+    [InlineData("请等待确认后再继续")]
+    [InlineData("确认一下这个方案")]
+    [InlineData("allow this approach")]
+    public void ChromeGeminiChat_CasualApprovalWords_StayCompleted(string body)
+    {
+        var xml = "<toast><visual><binding template=\"ToastGeneric\">"
+            + "<text>Gemini</text><text>" + body + "</text>"
+            + "<text placement=\"attribution\">gemini.google.com</text>"
+            + "</binding></visual></toast>";
+        var result = Parser().Parse("Chrome", xml);
+
+        Assert.Equal(ToastMatchKind.Accepted, result.Kind);
+        Assert.Equal("web", result.Toast!.SourceId);
+        Assert.Equal(AgentTaskKind.Completed, result.Toast.Kind);
+        Assert.Equal("gemini.google.com", result.Toast.RoutePayload["tabDomain"]);
+    }
+
     private static string Toast(string inner)
     {
         return "<toast><visual><binding template=\"ToastGeneric\">" + inner + "</binding></visual></toast>";

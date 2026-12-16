@@ -36,15 +36,25 @@ public static class EmitCommandHandler
         HttpClient? http = null,
         AppPaths? paths = null,
         Func<TerminalContextDetector.TerminalContext>? detectTerminal = null,
-        Func<IntPtr?>? captureAncestorHwnd = null)
+        Func<IntPtr?>? captureAncestorHwnd = null,
+        Func<IReadOnlyList<string>>? readAncestorProcessNames = null,
+        Func<IReadOnlyList<DesktopWindow>>? listWindows = null,
+        Func<long, string?>? readWindowTitle = null)
     {
         try
         {
+            var ancestors = readAncestorProcessNames is null
+                ? CaptureAncestorProcessNames()
+                : readAncestorProcessNames();
             var payload = BuildPayload(
                 args,
                 inputJson,
                 ResolveTerminalContext(args, detectTerminal),
-                ResolveAncestorHwnd(args, captureAncestorHwnd));
+                ResolveAncestorHwnd(args, captureAncestorHwnd),
+                readWindowTitle,
+                listWindows ?? WorkspaceWindowActivator.ListVisibleWindows,
+                HwndWindowActivator.TryGetForegroundWindow().ToInt64(),
+                ancestors);
             if (payload is null)
             {
                 return 0;
@@ -122,7 +132,10 @@ public static class EmitCommandHandler
         string? inputJson,
         TerminalContextDetector.TerminalContext? terminal,
         IntPtr? ancestorHwnd = null,
-        Func<long, string?>? readWindowTitle = null)
+        Func<long, string?>? readWindowTitle = null,
+        Func<IReadOnlyList<DesktopWindow>>? listWindows = null,
+        long foregroundHwnd = 0,
+        IReadOnlyList<string>? ancestorProcessNames = null)
     {
         var options = ParseArgs(args);
         var stdin = ParseJson(inputJson);
@@ -154,6 +167,10 @@ public static class EmitCommandHandler
             terminal?.WorkspacePath);
         var kind = ResolveKind(options);
         var hostHwnd = ResolveHostHwnd(hwndRoute, ancestorHwnd, terminal);
+        if (hostHwnd is not > 0 && listWindows is not null)
+        {
+            hostHwnd = TryLookupHostHwnd(listWindows, source, workspace, foregroundHwnd);
+        }
         var titleFromWindow = false;
         var title = FirstNonEmpty(options.GetValueOrDefault("title"), ExtractTitle(stdin, workspace));
         if (string.IsNullOrWhiteSpace(title) && hostHwnd is > 0)
@@ -172,11 +189,17 @@ public static class EmitCommandHandler
 
         var session = ExtractSession(stdin);
         var prompt = FirstNonEmpty(options.GetValueOrDefault("title"), ExtractPrompt(stdin));
-        if (IsCursorSilentRunning(source, kind, prompt, workspace, session))
+        if (IsCursorCrossReadClaude(source, stdin, ancestorProcessNames))
         {
             // 调试输出即可。不能写 diagnostics.log：单元测试会走到这条分支，
             // 而诊断日志默认落在真实 LocalAppData，测试必须零污染。
-            Debug.WriteLine("[AgentCue] 忽略 Cursor 静默 running 钩子：prompt、workspace、session 均为空");
+            Debug.WriteLine("[AgentCue] 忽略 Cursor 跨读 Claude 配置触发的重复上报");
+            return null;
+        }
+
+        if (IsContextlessRunning(source, kind, prompt, workspace, ExtractToolName(stdin), titleIsFallback))
+        {
+            Debug.WriteLine("[AgentCue] 忽略无上下文 running：prompt、workspace、tool 均为空");
             return null;
         }
 
@@ -190,10 +213,10 @@ public static class EmitCommandHandler
                 subtitle = LocalizedDefault("Emit.BackgroundSession", hostName);
             }
         }
+        // 身份只取工作区路径和稳定会话 ID。工具名、工具动作、副标题每一步都变，不能写进 ContextKey。
         var contextKey = FirstNonEmpty(
             options.GetValueOrDefault("context-key"),
             workspace,
-            ExtractContextKey(stdin),
             session,
             source);
 
@@ -375,6 +398,40 @@ public static class EmitCommandHandler
     }
 
     /// <summary>
+    /// 父进程回溯没有可见窗口时，按来源和工作区目录名在当前顶层窗口里反查主窗口。
+    /// 枚举失败不阻断钩子投递。
+    /// </summary>
+    private static long? TryLookupHostHwnd(
+        Func<IReadOnlyList<DesktopWindow>> listWindows,
+        string source,
+        string? workspace,
+        long foregroundHwnd)
+    {
+        try
+        {
+            var windows = listWindows();
+            if (windows is null || windows.Count == 0)
+            {
+                return null;
+            }
+
+            var foreground = foregroundHwnd > 0 ? new IntPtr(foregroundHwnd) : IntPtr.Zero;
+            var hit = WorkspaceWindowActivator.SelectClientHost(windows, source, workspace, foreground);
+            if (hit is not { } window || window.Hwnd == IntPtr.Zero)
+            {
+                return null;
+            }
+
+            var value = window.Hwnd.ToInt64();
+            return value > 0 ? value : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// 对话标题指纹：优先用户提示词首行的前 30 个非空字符，否则用上游会话标题。
     /// 通用兜底词（任务执行中 / 任务已完成等）不写入。
     /// </summary>
@@ -505,6 +562,48 @@ public static class EmitCommandHandler
         if (!string.IsNullOrWhiteSpace(terminal.TerminalProcess))
         {
             routePayload["terminalProcess"] = terminal.TerminalProcess;
+        }
+    }
+
+    /// <summary>沿父进程链收集进程名，供识别 Cursor 跨读 Claude 配置。失败时返回空列表。</summary>
+    internal static IReadOnlyList<string> CaptureAncestorProcessNames(int? startProcessId = null)
+    {
+        try
+        {
+            var parents = ReadParentProcessMap();
+            var names = new List<string>();
+            var current = startProcessId ?? Environment.ProcessId;
+            var visited = new HashSet<int>();
+            for (var depth = 0; depth < MaxAncestorWindowDepth && current > 0; depth++)
+            {
+                if (!visited.Add(current))
+                {
+                    break;
+                }
+
+                if (!parents.TryGetValue(current, out var link))
+                {
+                    break;
+                }
+
+                if (!string.IsNullOrWhiteSpace(link.Name))
+                {
+                    names.Add(link.Name);
+                }
+
+                if (link.ParentProcessId == current)
+                {
+                    break;
+                }
+
+                current = link.ParentProcessId;
+            }
+
+            return names;
+        }
+        catch (Exception)
+        {
+            return [];
         }
     }
 
@@ -863,12 +962,19 @@ public static class EmitCommandHandler
             return null;
         }
 
-        return FirstNonEmpty(
+        // generation_id 每个工具步骤都会变，只能在没有会话级 ID 时兜底。
+        var session = FirstNonEmpty(
             AsString(root["conversation_id"]),
+            AsString(root["conversationId"]),
+            AsString(root["composer_id"]),
+            AsString(root["composerId"]),
             AsString(root["session_id"]),
-            AsString(root["generation_id"]),
+            AsString(root["sessionId"]),
             AsString(root["task_id"]),
-            AsString(root["composer_id"]));
+            AsString(root["taskId"]),
+            AsString(root["generation_id"]),
+            AsString(root["generationId"]));
+        return string.IsNullOrWhiteSpace(session) ? null : session;
     }
 
     public static string? ExtractSession(JsonNode? node)
@@ -930,16 +1036,148 @@ public static class EmitCommandHandler
     }
 
     /// <summary>
-    /// Cursor 在自动生成对话标题等内部请求上也会打一条 running。
-    /// 没有提示词、工作区和会话编号时无法对应任何用户任务，直接丢弃。
+    /// Cursor 兼容加载 <c>~/.claude/settings.json</c> 时会再打一条 claude 上报。
+    /// 标准输入带 Cursor 钩子字段，或祖先链里有 Cursor 且没有真实 claude 进程时丢弃。
+    /// 在 Cursor 终端里手动跑起的 claude（链上有 claude、且没有那些字段）照常放行。
     /// </summary>
-    private static bool IsCursorSilentRunning(string source, string kind, string? prompt, string? workspace, string? sessionId)
+    private static bool IsCursorCrossReadClaude(
+        string source,
+        JsonNode? stdin,
+        IReadOnlyList<string>? ancestorProcessNames)
     {
-        return source.Equals("cursor", StringComparison.OrdinalIgnoreCase)
-            && AgentTaskKind.IsRunning(kind)
-            && string.IsNullOrWhiteSpace(prompt)
-            && string.IsNullOrWhiteSpace(workspace)
-            && string.IsNullOrWhiteSpace(sessionId);
+        if (!source.Equals("claude", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (HasCursorHookFields(stdin))
+        {
+            return true;
+        }
+
+        if (ancestorProcessNames is null)
+        {
+            return false;
+        }
+
+        var hasCursor = false;
+        var hasClaude = false;
+        foreach (var name in ancestorProcessNames)
+        {
+            if (IsProcessNamed(name, "cursor"))
+            {
+                hasCursor = true;
+            }
+
+            if (IsProcessNamed(name, "claude"))
+            {
+                hasClaude = true;
+            }
+        }
+
+        return hasCursor && !hasClaude;
+    }
+
+    private static bool HasCursorHookFields(JsonNode? node)
+    {
+        if (node is not JsonObject root)
+        {
+            return false;
+        }
+
+        foreach (var property in root)
+        {
+            if (!property.Key.Equals("cursor_version", StringComparison.OrdinalIgnoreCase)
+                && !property.Key.Equals("cursorVersion", StringComparison.OrdinalIgnoreCase)
+                && !property.Key.Equals("composer_id", StringComparison.OrdinalIgnoreCase)
+                && !property.Key.Equals("composerId", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(AsString(property.Value)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsProcessNamed(string? processName, string expected)
+    {
+        if (string.IsNullOrWhiteSpace(processName))
+        {
+            return false;
+        }
+
+        var name = Path.GetFileName(processName.Trim());
+        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            name = name[..^4];
+        }
+
+        return name.Equals(expected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// cursor / claude 的 running 在没有提示词、真实工程目录和工具名时无法对应任务。
+    /// 内部 session_id 和「任务执行中」这类兜底标题都不算有效上下文。
+    /// 窗口标题已经解析出工程名时保留。
+    /// </summary>
+    private static bool IsContextlessRunning(
+        string source,
+        string kind,
+        string? prompt,
+        string? workspace,
+        string? toolName,
+        bool titleIsFallback)
+    {
+        if (!AgentTaskKind.IsRunning(kind))
+        {
+            return false;
+        }
+
+        if (!source.Equals("cursor", StringComparison.OrdinalIgnoreCase)
+            && !source.Equals("claude", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(prompt) || !string.IsNullOrWhiteSpace(toolName))
+        {
+            return false;
+        }
+
+        if (IsEffectiveWorkspace(workspace))
+        {
+            return false;
+        }
+
+        return titleIsFallback;
+    }
+
+    private static bool IsEffectiveWorkspace(string? workspace)
+    {
+        if (string.IsNullOrWhiteSpace(workspace))
+        {
+            return false;
+        }
+
+        var trimmed = workspace.Trim().TrimEnd('\\', '/');
+        var slash = Math.Max(trimmed.LastIndexOf('\\'), trimmed.LastIndexOf('/'));
+        var leaf = slash >= 0 ? trimmed[(slash + 1)..] : trimmed;
+        return leaf.Length > 0 && !IsHiddenConfigDirectoryName(leaf);
+    }
+
+    private static string? ExtractToolName(JsonNode? node)
+    {
+        if (node is not JsonObject root)
+        {
+            return null;
+        }
+
+        return AsString(root["tool_name"]);
     }
 
     public static string? ExtractTitle(JsonNode? node, string? workspace)

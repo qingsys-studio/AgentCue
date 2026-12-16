@@ -44,6 +44,9 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Island.CardActionRequiredSubtitle"] = "等待你的确认",
             ["Island.CardRunningSubtitle"] = "任务正在后台执行",
             ["Island.RunningCount"] = "{0} 运行中",
+            ["Island.RunningSegment"] = "运行中 {0}",
+            ["Island.ActionSegment"] = "待确认 {0}",
+            ["Island.DoneSegment"] = "已完成 {0}",
             ["Island.IdleHint"] = "暂无待办 · 正在监听",
             ["Island.PillHint"] = "点击展开待办列表",
             ["Island.EmptyTitle"] = "暂无待处理任务",
@@ -59,6 +62,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Emit.CompletedTitle"] = "任务已完成",
             ["Emit.ToolSummary"] = "工具调用: {0}",
             ["Emit.BackgroundSession"] = "{0} · 后台会话",
+            ["Emit.ConfirmedResume"] = "已确认，继续执行中",
 
             // ---- 托盘菜单 ----
             ["Tray.Tooltip"] = "AgentCue",
@@ -195,6 +199,9 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Island.CardActionRequiredSubtitle"] = "Waiting for your input",
             ["Island.CardRunningSubtitle"] = "Running in background",
             ["Island.RunningCount"] = "{0} running",
+            ["Island.RunningSegment"] = "{0} Running",
+            ["Island.ActionSegment"] = "{0} Action",
+            ["Island.DoneSegment"] = "{0} Done",
             ["Island.IdleHint"] = "No pending tasks · listening",
             ["Island.PillHint"] = "Click to expand the task list",
             ["Island.EmptyTitle"] = "No pending tasks",
@@ -210,6 +217,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Emit.CompletedTitle"] = "Task completed",
             ["Emit.ToolSummary"] = "Tool: {0}",
             ["Emit.BackgroundSession"] = "{0} · Background session",
+            ["Emit.ConfirmedResume"] = "Confirmed, resuming task",
 
             // ---- Tray ----
             ["Tray.Tooltip"] = "AgentCue",

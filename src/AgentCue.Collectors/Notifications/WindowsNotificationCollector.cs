@@ -20,9 +20,15 @@ public sealed class WindowsNotificationCollector : IAgentCollector
     private readonly SelfNotificationSuppressor _suppressor;
     private readonly HashSet<string> _ignoredAppIds;
     private readonly HashSet<string> _completedOnlySuppressedAppIds;
+    private readonly DesktopHostLocator? _hostLocator;
+    private readonly Func<string>? _confirmedResumeSubtitle;
+    private readonly INotificationPresenceProbe? _presence;
+    private readonly object _trackedGate = new();
+    private readonly Dictionary<long, TrackedActionRequired> _tracked = new();
 
     private CancellationTokenSource? _cts;
     private Task? _loop;
+    private Task? _presenceLoop;
 
     public WindowsNotificationCollector(
         RulesConfig rules,
@@ -30,7 +36,10 @@ public sealed class WindowsNotificationCollector : IAgentCollector
         ToastPayloadParser? parser = null,
         SelfNotificationSuppressor? suppressor = null,
         IEnumerable<string>? ignoredAppIds = null,
-        IEnumerable<string>? completedOnlySuppressedAppIds = null)
+        IEnumerable<string>? completedOnlySuppressedAppIds = null,
+        DesktopHostLocator? hostLocator = null,
+        Func<string>? confirmedResumeSubtitle = null,
+        INotificationPresenceProbe? presenceProbe = null)
     {
         ArgumentNullException.ThrowIfNull(rules);
         _diagnostics = rules.EnableDiagnosticsLog;
@@ -39,6 +48,9 @@ public sealed class WindowsNotificationCollector : IAgentCollector
         _suppressor = suppressor ?? new SelfNotificationSuppressor();
         _ignoredAppIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         _completedOnlySuppressedAppIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        _hostLocator = hostLocator;
+        _confirmedResumeSubtitle = confirmedResumeSubtitle;
+        _presence = presenceProbe ?? _provider as INotificationPresenceProbe;
         EngineName = _provider.EngineName;
         IgnoreAppIds(ignoredAppIds);
         SuppressCompletedOnly(completedOnlySuppressedAppIds);
@@ -181,31 +193,82 @@ public sealed class WindowsNotificationCollector : IAgentCollector
         DiagnosticLog.Write("notification", "engine=" + EngineName, _diagnostics);
         _loop = _provider.StartAsync(OnRawToastAsync, token);
         ObserveBackgroundTask(_loop);
+        if (_presence is not null)
+        {
+            _presenceLoop = PresenceLoopAsync(token);
+            ObserveBackgroundTask(_presenceLoop);
+        }
+
         return Task.CompletedTask;
     }
 
     public async Task StopAsync(CancellationToken ct)
     {
         var loop = _loop;
+        var presence = _presenceLoop;
         _loop = null;
+        _presenceLoop = null;
         _cts?.Cancel();
         _cts?.Dispose();
         _cts = null;
-        if (loop is null)
+        await WaitLoopAsync(loop, ct).ConfigureAwait(false);
+        await WaitLoopAsync(presence, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 对照当前仍在通知中心里的 Id。已上岛的 action-required 若消失，发出一条同 <c>toast:{id}</c> 的推进事件。
+    /// 测试直接调用；生产环境由采集循环周期触发。
+    /// </summary>
+    public async Task CheckWithdrawnAsync(CancellationToken ct = default)
+    {
+        if (_presence is null)
         {
             return;
         }
 
+        long[] ids;
+        lock (_trackedGate)
+        {
+            if (_tracked.Count == 0)
+            {
+                return;
+            }
+
+            ids = _tracked.Keys.ToArray();
+        }
+
+        IReadOnlyCollection<long> missing;
         try
         {
-            await loop.WaitAsync(ct).ConfigureAwait(false);
+            missing = await _presence.FindMissingAsync(ids, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            return;
         }
         catch (Exception ex)
         {
-            DiagnosticLog.Write("notification", "stop " + ex.Message, _diagnostics);
+            DiagnosticLog.Write("notification", "presence failed: " + ex.Message, _diagnostics);
+            return;
+        }
+
+        if (missing is null || missing.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var id in missing)
+        {
+            TrackedActionRequired? tracked;
+            lock (_trackedGate)
+            {
+                if (!_tracked.Remove(id, out tracked))
+                {
+                    continue;
+                }
+            }
+
+            EmitResume(tracked!);
         }
     }
 
@@ -264,6 +327,19 @@ public sealed class WindowsNotificationCollector : IAgentCollector
         }
 
         var contextKey = "toast:" + raw.Id.ToString(CultureInfo.InvariantCulture);
+        var payload = new Dictionary<string, string>(toast.RoutePayload, StringComparer.Ordinal);
+        if (_hostLocator is not null && ToastPayloadParser.IsDesktopClient(toast.SourceId))
+        {
+            try
+            {
+                ToastPayloadParser.ApplyDesktopHostAnchor(payload, toast.SourceId, _hostLocator(toast.SourceId));
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Write("notification", "host lookup failed: " + ex.Message, _diagnostics);
+            }
+        }
+
         var evt = new AgentTaskEvent(
             Guid.NewGuid().ToString("N"),
             toast.SourceId,
@@ -273,8 +349,15 @@ public sealed class WindowsNotificationCollector : IAgentCollector
             AgentTaskState.Completed,
             raw.ArrivalTime == default ? DateTimeOffset.UtcNow : raw.ArrivalTime,
             toast.RouteType,
-            new Dictionary<string, string>(toast.RoutePayload, StringComparer.Ordinal),
+            payload,
             AgentTaskKind.Normalize(toast.Kind));
+        if (isActionRequired && raw.Id > 0)
+        {
+            lock (_trackedGate)
+            {
+                _tracked[raw.Id] = new TrackedActionRequired(toast.SourceId, contextKey, toast.Title);
+            }
+        }
 
         try
         {
@@ -322,4 +405,86 @@ public sealed class WindowsNotificationCollector : IAgentCollector
     {
         return HandleRawToastAsync(raw, _cts?.Token ?? CancellationToken.None);
     }
+
+    private async Task PresenceLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                await CheckWithdrawnAsync(ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task WaitLoopAsync(Task? loop, CancellationToken ct)
+    {
+        if (loop is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await loop.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("notification", "stop " + ex.Message, _diagnostics);
+        }
+    }
+
+    private void EmitResume(TrackedActionRequired tracked)
+    {
+        string subtitle;
+        try
+        {
+            subtitle = _confirmedResumeSubtitle?.Invoke() ?? "已确认，继续执行中";
+        }
+        catch (Exception)
+        {
+            subtitle = "已确认，继续执行中";
+        }
+
+        if (string.IsNullOrWhiteSpace(subtitle))
+        {
+            subtitle = "已确认，继续执行中";
+        }
+
+        var evt = new AgentTaskEvent(
+            Guid.NewGuid().ToString("N"),
+            tracked.SourceId,
+            tracked.ContextKey,
+            tracked.Title,
+            subtitle.Trim(),
+            AgentTaskState.Running,
+            DateTimeOffset.UtcNow,
+            ToastPayloadParser.AppWindowRoute,
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["toastResume"] = "1"
+            },
+            AgentTaskKind.Running);
+        DiagnosticLog.Write(
+            "notification",
+            "withdrawn context=" + tracked.ContextKey + " kind=running",
+            _diagnostics);
+        try
+        {
+            EventProduced?.Invoke(this, evt);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("notification", "subscriber failed: " + ex.Message, _diagnostics);
+        }
+    }
+
+    private sealed record TrackedActionRequired(string SourceId, string ContextKey, string Title);
 }

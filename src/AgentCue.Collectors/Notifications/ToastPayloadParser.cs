@@ -125,7 +125,7 @@ public sealed class ToastPayloadParser
         "approve command"
     ];
 
-    private static readonly string[] BrowserMarkers = ["chrome", "msedge", "edge", "firefox", "brave", "vivaldi", "opera"];
+    private static readonly string[] BrowserMarkers = ["chrome", "msedge", "edge", "firefox", "brave", "vivaldi", "opera", "arc"];
 
     private static readonly Dictionary<string, string> ClientHints = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -251,18 +251,22 @@ public sealed class ToastPayloadParser
         var title = texts[0];
         var body = texts.Count > 1 ? string.Join(" ", texts.Skip(1)) : string.Empty;
         var haystack = application + " " + title + " " + body;
-        var keyword = FindKeyword(haystack) ?? FindKeyword(application);
+
+        // 桌面客户端的 AppId 先于标题/正文里的网页关键词。
+        // electron.app.Antigravity 的正文提到 Gemini 时，仍然归属 antigravity。
+        var desktop = MatchDesktopSource(application);
+        var browser = desktop is null ? FindBrowser(application) : null;
+        var isBrowser = browser is not null;
+        var keyword = desktop ?? FindKeyword(haystack) ?? FindKeyword(application);
         if (keyword is null)
         {
             return new ToastParseResult(ToastMatchKind.Unrelated, null, "no-keyword");
         }
 
-        var browser = FindBrowser(application);
-        var isBrowser = browser is not null;
-        var sourceId = isBrowser ? "web" : ResolveSourceId(keyword);
+        var sourceId = desktop ?? (isBrowser ? "web" : ResolveSourceId(keyword));
         var hint = isBrowser
             ? browser!
-            : ResolveHint(application, keyword);
+            : desktop ?? ResolveHint(application, keyword);
 
         // 协议直达只对受信任协议放行；白名单外的 launch 一律视为"没有链接"。
         var rawLaunch = ExtractLaunch(payloadXml);
@@ -309,7 +313,7 @@ public sealed class ToastPayloadParser
                 subtitle,
                 AppWindowRoute,
                 payload,
-                ClassifyKind(title, body),
+                ClassifyKind(title, body, isBrowser),
                 launchUri,
                 tabTitle,
                 tabDomain),
@@ -557,18 +561,17 @@ public sealed class ToastPayloadParser
     /// <summary>
     /// 按标题 + 正文的措辞推断语义类别。
     /// 只覆盖"等待用户操作"这一类：命中任一关键字即 <c>action-required</c>，否则 <c>completed</c>。
+    /// 浏览器聊天回复里的「确认 / 等待确认 / 授权 / allow / confirm」不单独触发审批。
     /// </summary>
-    /// <param name="title">Toast 标题（首段文本）。</param>
-    /// <param name="body">Toast 正文（其余文本拼接）。</param>
-    public static string ClassifyKind(string? title, string? body)
+    public static string ClassifyKind(string? title, string? body, bool browserConversation = false)
     {
-        return HasActionRequiredSemantics(title) || HasActionRequiredSemantics(body)
+        return HasActionRequiredSemantics(title, browserConversation) || HasActionRequiredSemantics(body, browserConversation)
             ? AgentTaskKind.ActionRequired
             : AgentTaskKind.Completed;
     }
 
     /// <summary>某段文本是否带有"等你操作"的语义。</summary>
-    public static bool HasActionRequiredSemantics(string? text)
+    public static bool HasActionRequiredSemantics(string? text, bool browserConversation = false)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -577,14 +580,65 @@ public sealed class ToastPayloadParser
 
         foreach (var marker in ActionRequiredMarkers)
         {
+            if (browserConversation && IsBrowserCasualMarker(marker))
+            {
+                continue;
+            }
+
             if (text.Contains(marker, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
         }
 
+        if (browserConversation)
+        {
+            return false;
+        }
+
         // 整词，避免 allowlist / Allowed 把完成通知误判成审批。
         return ContainsWholeWord(text, "allow") || ContainsWholeWord(text, "consent");
+    }
+
+    /// <summary>聊天回复里的日常用词。浏览器通知不靠它们升成等待确认。</summary>
+    private static bool IsBrowserCasualMarker(string marker)
+    {
+        if (marker.Contains("确认", StringComparison.Ordinal) || marker.Contains("授权", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return marker.Equals("confirm", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 只看应用标识，不看标题和正文。
+    /// 命中 Antigravity / Cursor / Claude / Codex 时，来源锁定为对应桌面客户端。
+    /// </summary>
+    private static string? MatchDesktopSource(string application)
+    {
+        if (string.IsNullOrWhiteSpace(application) || FindBrowser(application) is not null)
+        {
+            return null;
+        }
+
+        (string Marker, string Source)[] clients =
+        [
+            ("antigravity", "antigravity"),
+            ("anysphere.cursor", "cursor"),
+            ("cursor", "cursor"),
+            ("codex", "codex"),
+            ("claude", "claude")
+        ];
+        foreach (var (marker, source) in clients)
+        {
+            if (application.Contains(marker, StringComparison.OrdinalIgnoreCase))
+            {
+                return source;
+            }
+        }
+
+        return null;
     }
 
     private static bool ContainsWholeWord(string text, string word)
@@ -768,5 +822,85 @@ public sealed class ToastPayloadParser
     public static string InvariantTime(DateTimeOffset timestamp)
     {
         return timestamp.ToString("O", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// 把桌面客户端最靠前的主窗口写进路由载荷。
+    /// 工程名来自窗口标题；已有更具体的对话标题时不覆盖。
+    /// </summary>
+    public static void ApplyDesktopHostAnchor(
+        IDictionary<string, string> payload,
+        string sourceId,
+        DesktopHostWindow? host)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        if (host is not { } window || window.Hwnd <= 0 || !IsDesktopClient(sourceId))
+        {
+            return;
+        }
+
+        payload[AgentTaskEvent.HostHwndKey] = window.Hwnd.ToString(CultureInfo.InvariantCulture);
+        var project = StripEditorSuffix(window.Title);
+        if (project is null)
+        {
+            return;
+        }
+
+        if (!payload.TryGetValue("workspacePath", out var workspace) || string.IsNullOrWhiteSpace(workspace))
+        {
+            payload["workspacePath"] = project;
+        }
+
+        if (!payload.TryGetValue(AgentTaskEvent.ConversationTitleKey, out var title)
+            || string.IsNullOrWhiteSpace(title)
+            || IsGenericLabel(title))
+        {
+            payload[AgentTaskEvent.ConversationTitleKey] = project;
+        }
+    }
+
+    public static bool IsDesktopClient(string? sourceId)
+    {
+        return sourceId?.Trim().ToLowerInvariant() is "antigravity" or "cursor" or "claude" or "codex";
+    }
+
+    /// <summary>剥掉编辑器标题后缀。空标题、纯应用名和通用状态词不算工程名。</summary>
+    public static string? StripEditorSuffix(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var text = raw.Trim();
+        string[] suffixes = [" - Cursor", " - Antigravity", " - Visual Studio Code", " - Codex", " - Claude"];
+        foreach (var suffix in suffixes)
+        {
+            if (text.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && text.Length > suffix.Length)
+            {
+                text = text[..^suffix.Length].Trim();
+                break;
+            }
+        }
+
+        return text.Length == 0 || IsGenericLabel(text) ? null : text;
+    }
+
+    private static bool IsGenericLabel(string text)
+    {
+        var value = text.Trim();
+        return value.Equals("任务执行中", StringComparison.Ordinal)
+            || value.Equals("任务已完成", StringComparison.Ordinal)
+            || value.Equals("Task Running", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("Task completed", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("等待确认", StringComparison.Ordinal)
+            || value.Equals("等待决定", StringComparison.Ordinal)
+            || value.Equals("需要确认", StringComparison.Ordinal)
+            || value.Equals("Action Required", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("Antigravity", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("Cursor", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("Visual Studio Code", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("Codex", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("Claude", StringComparison.OrdinalIgnoreCase);
     }
 }

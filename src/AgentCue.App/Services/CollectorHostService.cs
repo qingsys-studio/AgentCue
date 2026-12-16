@@ -40,7 +40,9 @@ internal sealed class CollectorHostService : IAsyncDisposable
         TaskQueueEngine engine,
         RulesConfig rules,
         INotificationFeedProvider? feed = null,
-        string? openCodePermissionTitle = null)
+        string? openCodePermissionTitle = null,
+        Func<string>? confirmedResumeSubtitle = null,
+        DesktopHostLocator? hostLocator = null)
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(rules);
@@ -49,9 +51,17 @@ internal sealed class CollectorHostService : IAsyncDisposable
         _openCodePermissionTitle = string.IsNullOrWhiteSpace(openCodePermissionTitle)
             ? "OpenCode 等待确认"
             : openCodePermissionTitle;
+        var locator = hostLocator ?? DesktopHostLookup.Locate;
         _notification = feed is null
-            ? new WindowsNotificationCollector(rules)
-            : new WindowsNotificationCollector(rules, feed);
+            ? new WindowsNotificationCollector(
+                rules,
+                hostLocator: locator,
+                confirmedResumeSubtitle: confirmedResumeSubtitle)
+            : new WindowsNotificationCollector(
+                rules,
+                feed,
+                hostLocator: locator,
+                confirmedResumeSubtitle: confirmedResumeSubtitle);
         _collectors =
         [
             new HttpHookCollector(rules),

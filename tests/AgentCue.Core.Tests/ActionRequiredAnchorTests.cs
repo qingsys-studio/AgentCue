@@ -126,4 +126,110 @@ public class ActionRequiredAnchorTests
 
         return payload;
     }
+
+    [Fact]
+    public async Task SingleAnchorlessToast_HttpCompleted_FlipsInPlace()
+    {
+        var engine = new TaskQueueEngine(new InMemoryQueueStore(), TimeSpan.FromSeconds(3));
+        await engine.EnqueueEventAsync(Toast("toast-card", "toast:101", T0));
+        await engine.EnqueueEventAsync(HttpCompleted("http-card", T0.AddSeconds(5)));
+
+        var only = Assert.Single(engine.GetSnapshot());
+        Assert.Equal("toast-card", only.EventId);
+        Assert.Equal(AgentTaskKind.Completed, only.NormalizedKind);
+        Assert.Equal(AgentTaskState.Completed, only.State);
+        Assert.Equal("011-video-editing-workflow", only.Title);
+        Assert.Equal("toast:101", only.ContextKey);
+    }
+
+    [Fact]
+    public async Task TwoAnchorlessToasts_AreNotMerged()
+    {
+        var engine = new TaskQueueEngine(new InMemoryQueueStore(), TimeSpan.FromSeconds(3));
+        await engine.EnqueueEventAsync(Toast("toast-a", "toast:101", T0));
+        await engine.EnqueueEventAsync(Toast("toast-b", "toast:202", T0.AddSeconds(1)));
+        await engine.EnqueueEventAsync(HttpCompleted("http-card", T0.AddSeconds(5)));
+
+        var items = engine.GetSnapshot();
+        Assert.Equal(3, items.Count);
+        Assert.Equal(AgentTaskKind.ActionRequired, items[0].NormalizedKind);
+        Assert.Equal(AgentTaskKind.ActionRequired, items[1].NormalizedKind);
+        Assert.Equal(AgentTaskKind.Completed, items[2].NormalizedKind);
+    }
+
+    [Fact]
+    public async Task ToastResume_FlipsActionRequiredToRunning()
+    {
+        var engine = new TaskQueueEngine(new InMemoryQueueStore(), TimeSpan.FromSeconds(3));
+        await engine.EnqueueEventAsync(Toast("toast-card", "toast:101", T0));
+        await engine.EnqueueEventAsync(Resume("resume", "toast:101", T0.AddSeconds(2)));
+
+        var only = Assert.Single(engine.GetSnapshot());
+        Assert.Equal("toast-card", only.EventId);
+        Assert.Equal(AgentTaskKind.Running, only.NormalizedKind);
+        Assert.Equal(AgentTaskState.Running, only.State);
+        Assert.Equal("已确认，继续执行中", only.Subtitle);
+        Assert.Equal("Requesting your permission", only.Title);
+    }
+
+    [Fact]
+    public async Task ToastResume_DoesNotRevertCompletedCard()
+    {
+        var engine = new TaskQueueEngine(new InMemoryQueueStore(), TimeSpan.FromSeconds(3));
+        await engine.EnqueueEventAsync(Toast("toast-card", "toast:101", T0));
+        await engine.EnqueueEventAsync(HttpCompleted("http-card", T0.AddSeconds(3)));
+        await engine.EnqueueEventAsync(Resume("resume", "toast:101", T0.AddSeconds(4)));
+
+        var only = Assert.Single(engine.GetSnapshot());
+        Assert.Equal("toast-card", only.EventId);
+        Assert.Equal(AgentTaskKind.Completed, only.NormalizedKind);
+        Assert.Equal("011-video-editing-workflow", only.Title);
+    }
+
+    private static AgentTaskEvent Toast(string eventId, string contextKey, DateTimeOffset timestamp)
+    {
+        return EventFactory.Create(
+            eventId,
+            "antigravity",
+            contextKey,
+            AgentTaskState.Completed,
+            timestamp,
+            "Requesting your permission",
+            subtitle: "electron.app.Antigravity",
+            routeType: "app-window",
+            routePayload: new Dictionary<string, string>(),
+            kind: AgentTaskKind.ActionRequired);
+    }
+
+    private static AgentTaskEvent HttpCompleted(string eventId, DateTimeOffset timestamp)
+    {
+        return EventFactory.Create(
+            eventId,
+            "antigravity",
+            @"E:\work\011-video-editing-workflow",
+            AgentTaskState.Completed,
+            timestamp,
+            "011-video-editing-workflow",
+            routeType: "workspace",
+            routePayload: new Dictionary<string, string>
+            {
+                ["workspacePath"] = @"E:\work\011-video-editing-workflow"
+            },
+            kind: AgentTaskKind.Completed);
+    }
+
+    private static AgentTaskEvent Resume(string eventId, string contextKey, DateTimeOffset timestamp)
+    {
+        return EventFactory.Create(
+            eventId,
+            "antigravity",
+            contextKey,
+            AgentTaskState.Running,
+            timestamp,
+            "Requesting your permission",
+            subtitle: "已确认，继续执行中",
+            routeType: "app-window",
+            routePayload: new Dictionary<string, string> { ["toastResume"] = "1" },
+            kind: AgentTaskKind.Running);
+    }
 }

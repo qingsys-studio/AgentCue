@@ -57,7 +57,7 @@ public class IslandFallbackAndPlacementTests
         ]);
 
         Assert.Equal(IslandVisualState.Pill, vm.VisualState);
-        Assert.Equal("2 运行中", vm.PillCaption);
+        Assert.Equal("运行中 2", vm.PillCaption);
 
         var changed = new List<string>();
         vm.PropertyChanged += (_, args) =>
@@ -71,7 +71,7 @@ public class IslandFallbackAndPlacementTests
         l10n.SetLanguage("en-US");
 
         Assert.Equal(IslandVisualState.Pill, vm.VisualState);
-        Assert.Equal("2 running", vm.PillCaption);
+        Assert.Equal("2 Running", vm.PillCaption);
         Assert.Equal("Click to expand the task list", vm.PillHint);
         Assert.Contains(nameof(IslandViewModel.PillCaption), changed);
         Assert.Contains(nameof(IslandViewModel.PillHint), changed);

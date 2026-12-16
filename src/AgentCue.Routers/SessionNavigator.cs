@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using AgentCue.Core.Models;
 
 namespace AgentCue.Routers;
@@ -88,19 +90,23 @@ public sealed record SessionFocusRequest(
 
 /// <summary>
 /// 会话穿透调度。树扫描由调用方注入（生产环境是 UIA，测试是抽象节点）。
-/// 硬超时默认 250ms：超时后立刻放弃，并且禁止迟到的扫描再去点控件。
+/// 硬超时默认 600ms，扫描在线程池执行：超时后立刻放弃，并且禁止迟到的扫描再去点控件。
+/// 诊断委托只在生产环境注入；单元测试默认不写诊断文件。
 /// </summary>
 public sealed class SessionNavigator : ISessionNavigator
 {
-    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMilliseconds(250);
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMilliseconds(600);
 
     private readonly Func<IntPtr, CancellationToken, IReadOnlyList<SessionNode>> _scan;
+    private readonly Action<string>? _log;
 
     public SessionNavigator(
         Func<IntPtr, CancellationToken, IReadOnlyList<SessionNode>> scan,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null,
+        Action<string>? log = null)
     {
         _scan = scan ?? throw new ArgumentNullException(nameof(scan));
+        _log = log;
         Timeout = timeout is { } value && value > TimeSpan.Zero ? value : DefaultTimeout;
     }
 
@@ -111,14 +117,17 @@ public sealed class SessionNavigator : ISessionNavigator
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        var started = Stopwatch.GetTimestamp();
         if (request.HostHwnd == IntPtr.Zero)
         {
+            Log(request, 0, Elapsed(started), "skipped", []);
             return false;
         }
 
         if (string.IsNullOrWhiteSpace(request.ConversationTitle)
             && string.IsNullOrWhiteSpace(request.WorkspaceLeaf))
         {
+            Log(request, 0, Elapsed(started), "skipped", []);
             return false;
         }
 
@@ -133,19 +142,24 @@ public sealed class SessionNavigator : ISessionNavigator
             Volatile.Write(ref abandoned.Value, 1);
             timeout.Cancel();
             Observe(scan);
+            Log(request, 0, Elapsed(started), "timeout", []);
             return false;
         }
 
         try
         {
-            return await scan.ConfigureAwait(false);
+            var result = await scan.ConfigureAwait(false);
+            Log(request, result.Nodes, Elapsed(started), result.Outcome, result.Candidates);
+            return result.Activated;
         }
         catch (OperationCanceledException)
         {
+            Log(request, 0, Elapsed(started), "timeout", []);
             return false;
         }
         catch (Exception)
         {
+            Log(request, 0, Elapsed(started), "no-match", []);
             return false;
         }
     }
@@ -195,7 +209,7 @@ public sealed class SessionNavigator : ISessionNavigator
         }
     }
 
-    private bool ActivateOnBackground(SessionFocusRequest request, CancellationToken token, AbandonFlag abandoned)
+    private NavResult ActivateOnBackground(SessionFocusRequest request, CancellationToken token, AbandonFlag abandoned)
     {
         IReadOnlyList<SessionNode> nodes;
         try
@@ -204,16 +218,96 @@ public sealed class SessionNavigator : ISessionNavigator
         }
         catch (OperationCanceledException)
         {
-            return false;
+            return new NavResult(false, 0, "timeout", []);
+        }
+        catch (Exception)
+        {
+            return new NavResult(false, 0, "no-match", []);
         }
 
         if (Volatile.Read(ref abandoned.Value) == 1 || token.IsCancellationRequested)
         {
-            return false;
+            return new NavResult(false, nodes.Count, "timeout", []);
         }
 
-        return SessionLocator.TryActivate(nodes, request);
+        var match = SessionLocator.Inspect(nodes, request);
+        return new NavResult(match.Activated, nodes.Count, match.Outcome, match.Candidates);
     }
+
+    private void Log(
+        SessionFocusRequest request,
+        int nodes,
+        long elapsedMs,
+        string outcome,
+        IReadOnlyList<string> candidates)
+    {
+        if (_log is null)
+        {
+            return;
+        }
+
+        var query = string.IsNullOrWhiteSpace(request.ConversationTitle)
+            ? request.WorkspaceLeaf
+            : request.ConversationTitle;
+        var line = "[uia] session-nav proc="
+            + (string.IsNullOrWhiteSpace(request.ProcessName) ? "-" : request.ProcessName.Trim())
+            + " hwnd=" + request.HostHwnd.ToInt64().ToString(CultureInfo.InvariantCulture)
+            + " query=\"" + Sanitize(query) + "\""
+            + " nodes=" + nodes.ToString(CultureInfo.InvariantCulture)
+            + " elapsedMs=" + elapsedMs.ToString(CultureInfo.InvariantCulture)
+            + " outcome=" + outcome;
+        if (outcome is "no-match" or "ambiguous" && candidates.Count > 0)
+        {
+            var shown = new List<string>(5);
+            for (var i = 0; i < candidates.Count && shown.Count < 5; i++)
+            {
+                shown.Add(Truncate(candidates[i], 24));
+            }
+
+            line += " candidates=\"" + string.Join(" | ", shown) + "\"";
+        }
+
+        try
+        {
+            _log(line);
+        }
+        catch (Exception)
+        {
+            // 诊断回调失败不能影响穿透本身。
+        }
+    }
+
+    private static long Elapsed(long started)
+    {
+        var elapsed = Stopwatch.GetElapsedTime(started);
+        var ms = (long)elapsed.TotalMilliseconds;
+        return ms < 0 ? 0 : ms;
+    }
+
+    private static string Sanitize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        var text = value.Trim().Replace("\"", "'", StringComparison.Ordinal)
+            .Replace("\r", " ", StringComparison.Ordinal)
+            .Replace("\n", " ", StringComparison.Ordinal);
+        return Truncate(text, 80);
+    }
+
+    private static string Truncate(string value, int max)
+    {
+        var text = value.Trim();
+        return text.Length <= max ? text : text[..max];
+    }
+
+    private readonly record struct NavResult(
+        bool Activated,
+        int Nodes,
+        string Outcome,
+        IReadOnlyList<string> Candidates);
 
     private sealed class AbandonFlag
     {

@@ -7,20 +7,29 @@ public static class SessionLocator
 {
     public static bool TryActivate(IReadOnlyList<SessionNode> nodes, SessionFocusRequest request)
     {
+        return Inspect(nodes, request).Activated;
+    }
+
+    /// <summary>
+    /// 匹配并在唯一命中时激活。结果里的 <see cref="SessionActivation.Outcome"/>
+    /// 供诊断日志区分 matched / no-match / ambiguous / skipped。
+    /// </summary>
+    public static SessionActivation Inspect(IReadOnlyList<SessionNode> nodes, SessionFocusRequest request)
+    {
         ArgumentNullException.ThrowIfNull(nodes);
         ArgumentNullException.ThrowIfNull(request);
 
         if (IsWindowsTerminal(request.ProcessName))
         {
-            return TryActivateTerminal(nodes, request.ConversationTitle, request.WorkspaceLeaf);
+            return MatchTerminal(nodes, request.ConversationTitle, request.WorkspaceLeaf);
         }
 
         if (IsCursorOrAntigravity(request.ProcessName))
         {
-            return TryActivateEditor(nodes, request.ConversationTitle);
+            return MatchEditor(nodes, request.ConversationTitle, request.WorkspaceLeaf);
         }
 
-        return false;
+        return new SessionActivation("skipped", false, []);
     }
 
     /// <summary>当前选中或持有键盘焦点的标签 / 列表项标题。</summary>
@@ -70,11 +79,12 @@ public static class SessionLocator
             || name.Contains("antigravity", StringComparison.Ordinal);
     }
 
-    private static bool TryActivateTerminal(
+    private static SessionActivation MatchTerminal(
         IReadOnlyList<SessionNode> nodes,
         string? conversationTitle,
         string? workspaceLeaf)
     {
+        var names = InteractiveNames(nodes);
         var bestScore = 0;
         SessionNode? winner = null;
         var tie = false;
@@ -103,22 +113,102 @@ public static class SessionLocator
             }
         }
 
-        if (winner is null || tie)
+        if (winner is null)
         {
-            return false;
+            return new SessionActivation("no-match", false, names);
         }
 
-        return winner.Activate();
+        if (tie)
+        {
+            return new SessionActivation("ambiguous", false, names);
+        }
+
+        return winner.Activate()
+            ? new SessionActivation("matched", true, [])
+            : new SessionActivation("no-match", false, names);
     }
 
-    private static bool TryActivateEditor(IReadOnlyList<SessionNode> nodes, string? conversationTitle)
+    private static SessionActivation MatchEditor(
+        IReadOnlyList<SessionNode> nodes,
+        string? conversationTitle,
+        string? workspaceLeaf)
     {
-        if (string.IsNullOrWhiteSpace(conversationTitle))
+        var names = InteractiveNames(nodes);
+        var interactive = new List<SessionNode>();
+        foreach (var node in nodes)
         {
-            return false;
+            if (node.ControlType is "TabItem" or "ListItem" or "Button")
+            {
+                interactive.Add(node);
+            }
         }
 
-        SessionNode? winner = null;
+        if (!string.IsNullOrWhiteSpace(conversationTitle))
+        {
+            var prefix = Unique(interactive, node => IsPrefixMatch(node.Name, conversationTitle));
+            if (prefix.Count > 1)
+            {
+                return new SessionActivation("ambiguous", false, names);
+            }
+
+            if (prefix.Count == 1)
+            {
+                return Activate(prefix[0], names);
+            }
+
+            var containsTitle = Unique(interactive, node => ContainsMatch(node.Name, conversationTitle));
+            if (containsTitle.Count > 1)
+            {
+                return new SessionActivation("ambiguous", false, names);
+            }
+
+            if (containsTitle.Count == 1)
+            {
+                return Activate(containsTitle[0], names);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(workspaceLeaf))
+        {
+            var containsWorkspace = Unique(interactive, node => ContainsMatch(node.Name, workspaceLeaf));
+            if (containsWorkspace.Count > 1)
+            {
+                return new SessionActivation("ambiguous", false, names);
+            }
+
+            if (containsWorkspace.Count == 1)
+            {
+                return Activate(containsWorkspace[0], names);
+            }
+        }
+
+        return new SessionActivation("no-match", false, names);
+    }
+
+    private static SessionActivation Activate(SessionNode winner, IReadOnlyList<string> names)
+    {
+        return winner.Activate()
+            ? new SessionActivation("matched", true, [])
+            : new SessionActivation("no-match", false, names);
+    }
+
+    private static List<SessionNode> Unique(IReadOnlyList<SessionNode> nodes, Func<SessionNode, bool> match)
+    {
+        var hits = new List<SessionNode>();
+        foreach (var node in nodes)
+        {
+            if (match(node))
+            {
+                hits.Add(node);
+            }
+        }
+
+        return hits;
+    }
+
+    private static List<string> InteractiveNames(IReadOnlyList<SessionNode> nodes)
+    {
+        var names = new List<string>();
         foreach (var node in nodes)
         {
             if (node.ControlType is not ("TabItem" or "ListItem" or "Button"))
@@ -126,20 +216,15 @@ public static class SessionLocator
                 continue;
             }
 
-            if (!IsPrefixMatch(node.Name, conversationTitle))
+            if (string.IsNullOrWhiteSpace(node.Name))
             {
                 continue;
             }
 
-            if (winner is not null)
-            {
-                return false;
-            }
-
-            winner = node;
+            names.Add(node.Name.Trim());
         }
 
-        return winner is not null && winner.Activate();
+        return names;
     }
 
     private static int Score(string name, string? conversationTitle, string? workspaceLeaf)
@@ -198,8 +283,31 @@ public static class SessionLocator
         return false;
     }
 
+    private static bool ContainsMatch(string name, string? needle)
+    {
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(needle))
+        {
+            return false;
+        }
+
+        var text = name.Trim();
+        var query = needle.Trim();
+        if (query.Length < 3 || text.Length < 3)
+        {
+            return false;
+        }
+
+        return text.Contains(query, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static string Normalize(string? processName)
     {
         return (processName ?? string.Empty).Trim().ToLowerInvariant();
     }
 }
+
+/// <summary>会话匹配结果。只有 <see cref="Activated"/> 为 true 时才点过控件。</summary>
+public readonly record struct SessionActivation(
+    string Outcome,
+    bool Activated,
+    IReadOnlyList<string> Candidates);

@@ -1,9 +1,14 @@
 using System.IO;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json.Nodes;
+using AgentCue.Core.Abstractions;
+using AgentCue.Core.Engine;
 using AgentCue.App.Services;
 using AgentCue.Core.Config;
+using AgentCue.Core.Models;
 using AgentCue.Core.Storage;
+using AgentCue.Routers;
 
 namespace AgentCue.App.Tests;
 
@@ -311,7 +316,7 @@ public class EmitCommandHandlerTests
     public void RunningWithoutAnyName_UsesHostContextSubtitle()
     {
         var payload = EmitCommandHandler.BuildPayload(
-            ["--emit", "--source", "claude", "--route", "terminal", "--window-hint", "WindowsTerminal", "--kind", "running"],
+            ["--emit", "--source", "opencode", "--route", "terminal", "--window-hint", "WindowsTerminal", "--kind", "running"],
             null);
 
         var subtitle = payload!["Subtitle"]!.GetValue<string>();
@@ -568,16 +573,13 @@ public class EmitCommandHandlerTests
     }
 
     [Fact]
-    public void HiddenConfigDirectory_RunningWithoutPrompt_UsesLocalizedTitle()
+    public void HiddenConfigDirectory_RunningWithoutPrompt_IsDropped()
     {
         var payload = EmitCommandHandler.BuildPayload(
             ["--emit", "--source", "claude", "--route", "terminal", "--kind", "running", "--workspace", @"C:\Users\demo\.claude"],
             null);
 
-        Assert.NotNull(payload);
-        var title = payload!["Title"]!.GetValue<string>();
-        Assert.NotEqual(".claude", title);
-        Assert.Contains(title, new[] { "任务执行中", "Task Running" });
+        Assert.Null(payload);
     }
 
     [Fact]
@@ -605,18 +607,78 @@ public class EmitCommandHandlerTests
 
         Assert.NotNull(withPrompt);
         Assert.NotNull(withWorkspace);
-        Assert.NotNull(withSession);
+        Assert.Null(withSession);
     }
 
     [Fact]
-    public void NonCursorRunningWithoutIdentity_IsKept()
+    public void ClaudeRunning_SessionIdAlone_IsDropped()
+    {
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--kind", "running"],
+            """{ "session_id": "internal-session" }""");
+
+        Assert.Null(payload);
+    }
+
+    [Fact]
+    public void ClaudeRunning_WithWorkspacePromptOrTool_IsKept()
+    {
+        var withWorkspace = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--kind", "running", "--workspace", @"E:\work\026-AgentCue"],
+            null);
+        var withPrompt = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--kind", "running"],
+            """{ "prompt": "ship the patch" }""");
+        var withTool = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--kind", "running"],
+            """{ "tool_name": "Read", "session_id": "internal-1" }""");
+
+        Assert.NotNull(withWorkspace);
+        Assert.NotNull(withPrompt);
+        Assert.NotNull(withTool);
+        Assert.Equal(AgentTaskKind.Running, withPrompt!["Kind"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ClaudeCrossRead_CursorAncestorOrCursorFields_IsDropped()
+    {
+        var fromCursor = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--kind", "running", "--workspace", @"E:\work\026-AgentCue"],
+            """{ "prompt": "edit the readme" }""",
+            terminal: null,
+            ancestorProcessNames: ["AgentCue.App.exe", "Cursor.exe"]);
+        var withField = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--kind", "running", "--workspace", @"E:\work\026-AgentCue"],
+            """{ "prompt": "edit the readme", "cursor_version": "2.1.0", "composer_id": "abc" }""",
+            terminal: null,
+            ancestorProcessNames: ["claude.exe", "Cursor.exe"]);
+
+        Assert.Null(fromCursor);
+        Assert.Null(withField);
+    }
+
+    [Fact]
+    public void ClaudeInsideCursorTerminal_WithRealClaudeProcess_IsKept()
+    {
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--route", "terminal", "--kind", "running", "--workspace", @"E:\work\026-AgentCue"],
+            """{ "prompt": "edit the readme" }""",
+            terminal: null,
+            ancestorProcessNames: ["claude.exe", "WindowsTerminal.exe", "Cursor.exe"]);
+
+        Assert.NotNull(payload);
+        Assert.Equal("claude", payload!["SourceId"]!.GetValue<string>());
+        Assert.Equal(AgentTaskKind.Running, payload["Kind"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ClaudeRunningWithoutIdentity_IsDropped()
     {
         var payload = EmitCommandHandler.BuildPayload(
             ["--emit", "--source", "claude", "--route", "terminal", "--kind", "running"],
             null);
 
-        Assert.NotNull(payload);
-        Assert.Equal("claude", payload!["SourceId"]!.GetValue<string>());
+        Assert.Null(payload);
     }
 
     [Fact]
@@ -635,7 +697,8 @@ public class EmitCommandHandlerTests
                 ["--emit", "--source", "cursor", "--kind", "running"],
                 """{ "prompt": " ", "workspace_roots": [] }""",
                 http,
-                paths);
+                paths,
+                listWindows: () => []);
 
             Assert.Equal(0, exitCode);
             Assert.Null(handler.LastRequest);
@@ -652,6 +715,196 @@ public class EmitCommandHandlerTests
             catch (IOException)
             {
             }
+        }
+    }
+
+    [Fact]
+    public void WorkspaceRoute_FillsHostHwndFromVisibleWindowWhenAncestorMisses()
+    {
+        var windows = new[]
+        {
+            new DesktopWindow(new IntPtr(11), "other - Antigravity", "Antigravity"),
+            new DesktopWindow(new IntPtr(77), "011-video-editing-workflow - Antigravity", "Antigravity")
+        };
+
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "antigravity", "--route", "workspace", "--kind", "completed"],
+            """{ "workspace_roots": ["E:\\work\\011-video-editing-workflow"] }""",
+            terminal: null,
+            ancestorHwnd: IntPtr.Zero,
+            listWindows: () => windows,
+            foregroundHwnd: 11);
+
+        Assert.NotNull(payload);
+        Assert.Equal("workspace", payload!["RouteType"]!.GetValue<string>());
+        Assert.Equal("77", payload["RoutePayload"]![AgentTaskEvent.HostHwndKey]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ToolHeartbeats_SameConversation_StayOneRunningCard()
+    {
+        var engine = new TaskQueueEngine(new MemoryQueue(), TimeSpan.FromSeconds(3));
+        var prompt = EmitCommandHandler.BuildPayload(
+            CursorRunningArgs,
+            """
+            {
+              "prompt": "把登录页的错误提示改成中文",
+              "conversation_id": "conv-9",
+              "generation_id": "gen-0",
+              "workspace_roots": ["E:\\work\\026-AgentCue"]
+            }
+            """);
+        var list = ToolPayload("List", "gen-1");
+        var write = ToolPayload("Write", "gen-2");
+        var grep = ToolPayload("Grep", "gen-3");
+
+        Assert.NotNull(prompt);
+        Assert.Equal(@"E:\work\026-AgentCue", prompt!["ContextKey"]!.GetValue<string>());
+        foreach (var payload in new[] { prompt, list, write, grep })
+        {
+            var key = payload!["ContextKey"]!.GetValue<string>();
+            Assert.Equal(@"E:\work\026-AgentCue", key);
+            Assert.DoesNotContain("gen-", key, StringComparison.Ordinal);
+            Assert.DoesNotContain("List", key, StringComparison.Ordinal);
+            Assert.DoesNotContain("Write", key, StringComparison.Ordinal);
+            Assert.DoesNotContain("Grep", key, StringComparison.Ordinal);
+            Assert.DoesNotContain("工具调用", key, StringComparison.Ordinal);
+        }
+
+        var t0 = new DateTimeOffset(2026, 12, 16, 10, 6, 0, TimeSpan.Zero);
+        await engine.EnqueueEventAsync(ToEvent(prompt, "prompt", t0));
+        await engine.EnqueueEventAsync(ToEvent(list!, "list", t0.AddSeconds(1)));
+        var afterList = Assert.Single(engine.GetSnapshot());
+        Assert.Equal("prompt", afterList.EventId);
+        Assert.Equal("把登录页的错误提示改成中文", afterList.Title);
+        Assert.Contains("List", afterList.Subtitle, StringComparison.Ordinal);
+
+        await engine.EnqueueEventAsync(ToEvent(write!, "write", t0.AddSeconds(2)));
+        var afterWrite = Assert.Single(engine.GetSnapshot());
+        Assert.Equal("prompt", afterWrite.EventId);
+        Assert.Equal("把登录页的错误提示改成中文", afterWrite.Title);
+        Assert.Contains("Write", afterWrite.Subtitle, StringComparison.Ordinal);
+
+        await engine.EnqueueEventAsync(ToEvent(grep!, "grep", t0.AddSeconds(3)));
+        var afterGrep = Assert.Single(engine.GetSnapshot());
+        Assert.Equal("prompt", afterGrep.EventId);
+        Assert.Equal("把登录页的错误提示改成中文", afterGrep.Title);
+        Assert.Contains("Grep", afterGrep.Subtitle, StringComparison.Ordinal);
+
+        var done = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "cursor", "--route", "workspace", "--window-hint", "Cursor", "--kind", "completed"],
+            """
+            {
+              "conversation_id": "conv-9",
+              "generation_id": "gen-9",
+              "workspace_roots": ["E:\\work\\026-AgentCue"],
+              "last-assistant-message": "改完了"
+            }
+            """);
+        await engine.EnqueueEventAsync(ToEvent(done!, "done", t0.AddSeconds(4)));
+
+        var only = Assert.Single(engine.GetSnapshot());
+        Assert.Equal(AgentTaskKind.Completed, only.Kind);
+        Assert.False(only.IsRunning);
+        Assert.DoesNotContain(engine.GetSnapshot(), item => item.IsRunning);
+    }
+
+    [Fact]
+    public void SessionId_PrefersConversationOverGeneration_AndComposerOverGeneration()
+    {
+        var withConversation = EmitCommandHandler.BuildPayload(
+            CursorRunningArgs,
+            """
+            {
+              "conversation_id": "conv-9",
+              "composer_id": "comp-1",
+              "generation_id": "gen-4",
+              "hook_event_name": "PostToolUse",
+              "tool_name": "Shell"
+            }
+            """);
+        var withComposer = EmitCommandHandler.BuildPayload(
+            CursorRunningArgs,
+            """
+            {
+              "composer_id": "comp-1",
+              "generation_id": "gen-8",
+              "hook_event_name": "PostToolUse",
+              "tool_name": "Write"
+            }
+            """);
+
+        Assert.Equal("conv-9", withConversation!["ContextKey"]!.GetValue<string>());
+        Assert.Equal("comp-1", withComposer!["ContextKey"]!.GetValue<string>());
+        Assert.DoesNotContain("Shell", withConversation["ContextKey"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Write", withComposer["ContextKey"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    private static readonly string[] CursorRunningArgs =
+    [
+        "--emit", "--source", "cursor", "--route", "workspace", "--window-hint", "Cursor", "--kind", "running"
+    ];
+
+    private static JsonObject? ToolPayload(string tool, string generation)
+    {
+        return EmitCommandHandler.BuildPayload(
+            CursorRunningArgs,
+            $$"""
+            {
+              "hook_event_name": "PreToolUse",
+              "tool_name": "{{tool}}",
+              "conversation_id": "conv-9",
+              "generation_id": "{{generation}}",
+              "workspace_roots": ["E:\\work\\026-AgentCue"]
+            }
+            """);
+    }
+
+    private static AgentTaskEvent ToEvent(JsonObject payload, string id, DateTimeOffset timestamp)
+    {
+        var route = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (payload["RoutePayload"] is JsonObject routeNode)
+        {
+            foreach (var pair in routeNode)
+            {
+                if (pair.Value is JsonValue value
+                    && value.TryGetValue<string>(out var text)
+                    && !string.IsNullOrWhiteSpace(text))
+                {
+                    route[pair.Key] = text;
+                }
+            }
+        }
+
+        var state = payload["State"]!.GetValue<string>().Equals("Running", StringComparison.OrdinalIgnoreCase)
+            ? AgentTaskState.Running
+            : AgentTaskState.Completed;
+        return new AgentTaskEvent(
+            id,
+            payload["SourceId"]!.GetValue<string>(),
+            payload["ContextKey"]!.GetValue<string>(),
+            payload["Title"]!.GetValue<string>(),
+            payload["Subtitle"]?.GetValue<string>(),
+            state,
+            timestamp,
+            payload["RouteType"]!.GetValue<string>(),
+            route,
+            payload["Kind"]!.GetValue<string>());
+    }
+
+    private sealed class MemoryQueue : IQueueStore
+    {
+        private IReadOnlyList<AgentTaskEvent> _items = [];
+
+        public Task<IReadOnlyList<AgentTaskEvent>> LoadAsync(CancellationToken ct)
+        {
+            return Task.FromResult(_items);
+        }
+
+        public Task SaveAsync(IReadOnlyList<AgentTaskEvent> items, CancellationToken ct)
+        {
+            _items = items.ToArray();
+            return Task.CompletedTask;
         }
     }
 

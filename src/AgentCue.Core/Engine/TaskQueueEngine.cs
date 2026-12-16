@@ -232,14 +232,21 @@ public sealed class TaskQueueEngine
     /// </summary>
     private void ApplyEnqueue(AgentTaskEvent evt)
     {
+        // 通知中心撤回：只推进仍在等待确认的那张 toast 卡片，不另起一张，也不把已完成的卡片打回 running。
+        if (IsToastResume(evt))
+        {
+            ApplyToastResume(evt);
+            return;
+        }
+
         // 同一会话（ContextKey + 非空 Subtitle）跨来源、跨状态只留一张卡。
-        // running 不能只按 SourceId 分桶，否则 Cursor 与 Claude 会各留一条并一起翻转。
+        // running 的工具心跳不走这里：副标题每一步都在变。
         var sameTask = FindSameTaskIndex(evt);
         if (sameTask >= 0)
         {
             if (evt.Timestamp >= _items[sameTask].Timestamp)
             {
-                _items[sameTask] = MergeEvent(_items[sameTask], evt);
+                ReplaceMerged(sameTask, evt);
             }
 
             return;
@@ -268,13 +275,28 @@ public sealed class TaskQueueEngine
             }
         }
 
-        // 没有会话标识时，running 仍按同来源 + ContextKey 重置，避免长任务被 TTL 误删。
+        // running 不比较副标题。同来源 + 同 ContextKey 命中后，再按同窗口补一层。
         if (evt.IsRunning)
         {
-            var runningIndex = FindLatestRunningIndex(evt.SourceId, evt.ContextKey);
+            var runningIndex = FindLatestRunningIndex(evt);
+            if (runningIndex < 0)
+            {
+                runningIndex = FindSameWindowRunningIndex(evt);
+            }
+
             if (runningIndex >= 0)
             {
-                _items[runningIndex] = MergeEvent(_items[runningIndex], evt);
+                if (evt.Timestamp >= _items[runningIndex].Timestamp)
+                {
+                    ReplaceMerged(runningIndex, evt);
+                }
+
+                return;
+            }
+
+            // 工具心跳没有工作区，又对不上现有窗口时，不另起一张无工程名的卡片。
+            if (IsUnanchoredToolHeartbeat(evt))
+            {
                 return;
             }
 
@@ -283,10 +305,11 @@ public sealed class TaskQueueEngine
         }
 
         // 进行中的卡片收到完成或待确认时原地翻转，不受防抖窗口限制。
-        var activeIndex = FindLatestRunningIndex(evt.SourceId, evt.ContextKey);
+        // 翻转后清掉同来源、同 ContextKey 上残留的旧 running。
+        var activeIndex = FindLatestRunningIndex(evt);
         if (activeIndex >= 0)
         {
-            _items[activeIndex] = MergeEvent(_items[activeIndex], evt);
+            ReplaceMerged(activeIndex, evt);
             return;
         }
 
@@ -370,15 +393,17 @@ public sealed class TaskQueueEngine
     }
 
     /// <summary>
-    /// 同会话 running 心跳若只带兜底标题，不能盖掉已经显示的工程名或用户提示词。
-    /// 时间戳照常前进；新的工具动作副标题可以换上。
+    /// 同会话 running 心跳不能盖掉已经显示的工程名或用户提示词。
+    /// 工具动作只刷新副标题；事件编号、ContextKey 和对话标题留在原卡片上。
     /// </summary>
     private static AgentTaskEvent PreserveRunningContext(
         AgentTaskEvent existing,
         AgentTaskEvent incoming,
         AgentTaskEvent merged)
     {
-        if (!existing.IsRunning || !incoming.IsRunning || !IsFallbackHeartbeat(incoming) || !HasRealTitle(existing))
+        var tool = ReadPayload(incoming, AgentTaskEvent.ToolActionKey);
+        var heartbeat = IsFallbackHeartbeat(incoming) || tool is not null;
+        if (!existing.IsRunning || !incoming.IsRunning || !heartbeat)
         {
             return merged;
         }
@@ -398,17 +423,18 @@ public sealed class TaskQueueEngine
         }
 
         var subtitle = existing.Subtitle;
-        var tool = ReadPayload(incoming, AgentTaskEvent.ToolActionKey);
         if (tool is not null)
         {
             subtitle = tool;
             payload[AgentTaskEvent.ToolActionKey] = tool;
         }
 
+        var title = HasRealTitle(existing) ? existing.Title : merged.Title;
         return merged with
         {
             EventId = existing.EventId,
-            Title = existing.Title,
+            ContextKey = existing.ContextKey,
+            Title = title,
             Subtitle = subtitle,
             RoutePayload = payload
         };
@@ -539,7 +565,9 @@ public sealed class TaskQueueEngine
     /// <summary>
     /// 在等待决定的卡片里找同一扇窗口或同一个工作区。
     /// 双方都写了宿主句柄且不一致时，视为不同窗口，不再用工作区兜底。
-    /// 双方都有对话标题且不一致时，视为并行会话，不能合并。
+    /// 双方都有对话标题且不一致时，视为并行会话，不能合并；
+    /// 通知卡片（<c>toast:</c>）与同来源的后续事件例外，避免窗口标题和提示词对不上时各留一张。
+    /// 句柄和工作区都对不上时，同来源若只剩一张缺少锚点的 toast 等待卡，就地翻掉它。
     /// </summary>
     private int FindActionRequiredAnchor(AgentTaskEvent evt)
     {
@@ -551,7 +579,13 @@ public sealed class TaskQueueEngine
         for (var i = 0; i < _items.Count; i++)
         {
             var item = _items[i];
-            if (!item.IsActionRequired || !ConversationTitlesCompatible(item, evt))
+            if (!item.IsActionRequired)
+            {
+                continue;
+            }
+
+            var toastSameSource = IsToastContext(item) && SameSource(item, evt);
+            if (!ConversationTitlesCompatible(item, evt) && !toastSameSource)
             {
                 continue;
             }
@@ -576,7 +610,8 @@ public sealed class TaskQueueEngine
                 continue;
             }
 
-            if (SameWorkspace(item, evt)
+            if (SameSource(item, evt)
+                && SameWorkspace(item, evt)
                 && (bestWorkspace < 0 || item.Timestamp >= bestWorkspaceTime))
             {
                 bestWorkspace = i;
@@ -584,7 +619,103 @@ public sealed class TaskQueueEngine
             }
         }
 
-        return bestHost >= 0 ? bestHost : bestWorkspace;
+        if (bestHost >= 0)
+        {
+            return bestHost;
+        }
+
+        if (bestWorkspace >= 0)
+        {
+            return bestWorkspace;
+        }
+
+        return FindSingleLooseToast(evt);
+    }
+
+    /// <summary>
+    /// 同来源恰好一张 <c>toast:</c> 等待卡，且它缺少工作区或宿主句柄时，允许后续事件把它原地翻掉。
+    /// 两张及以上时放弃，避免把并行的权限提示并成一条。双方句柄都有且不同的卡片不参与。
+    /// </summary>
+    private int FindSingleLooseToast(AgentTaskEvent evt)
+    {
+        var host = ReadPayload(evt, AgentTaskEvent.HostHwndKey);
+        var index = -1;
+        var count = 0;
+        for (var i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            if (!item.IsActionRequired || !SameSource(item, evt) || !IsToastContext(item))
+            {
+                continue;
+            }
+
+            var itemHost = ReadPayload(item, AgentTaskEvent.HostHwndKey);
+            if (host is not null && itemHost is not null
+                && !string.Equals(host, itemHost, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var hasWorkspace = WorkspacePath(item) is not null;
+            var hasHost = itemHost is not null;
+            if (hasWorkspace && hasHost)
+            {
+                continue;
+            }
+
+            count++;
+            index = i;
+        }
+
+        return count == 1 ? index : -1;
+    }
+
+    private static bool IsToastResume(AgentTaskEvent evt)
+    {
+        return evt.RoutePayload.TryGetValue("toastResume", out var flag)
+            && string.Equals(flag, "1", StringComparison.Ordinal);
+    }
+
+    private void ApplyToastResume(AgentTaskEvent evt)
+    {
+        if (string.IsNullOrWhiteSpace(evt.ContextKey))
+        {
+            return;
+        }
+
+        for (var i = _items.Count - 1; i >= 0; i--)
+        {
+            if (!string.Equals(_items[i].ContextKey, evt.ContextKey, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!_items[i].IsActionRequired)
+            {
+                return;
+            }
+
+            var existing = _items[i];
+            _items[i] = existing with
+            {
+                Kind = AgentTaskKind.Running,
+                State = AgentTaskState.Running,
+                Subtitle = string.IsNullOrWhiteSpace(evt.Subtitle) ? existing.Subtitle : evt.Subtitle,
+                Timestamp = evt.Timestamp
+            };
+            return;
+        }
+    }
+
+    private static bool IsToastContext(AgentTaskEvent evt)
+    {
+        return !string.IsNullOrEmpty(evt.ContextKey)
+            && evt.ContextKey.StartsWith("toast:", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool SameSource(AgentTaskEvent left, AgentTaskEvent right)
+    {
+        return string.Equals(left.SourceId, right.SourceId, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool ConversationTitlesCompatible(AgentTaskEvent existing, AgentTaskEvent incoming)
@@ -702,9 +833,32 @@ public sealed class TaskQueueEngine
 
         var leftPath = WorkspacePath(left);
         var rightPath = WorkspacePath(right);
-        return leftPath is not null
-            && rightPath is not null
-            && string.Equals(leftPath, rightPath, StringComparison.OrdinalIgnoreCase);
+        if (leftPath is null || rightPath is null)
+        {
+            return false;
+        }
+
+        if (string.Equals(leftPath, rightPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var leftLeaf = WorkspaceLeaf(leftPath);
+        var rightLeaf = WorkspaceLeaf(rightPath);
+        if (leftLeaf.Length < 3 || !leftLeaf.Equals(rightLeaf, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var leftBare = !leftPath.Contains('\\') && !leftPath.Contains('/');
+        var rightBare = !rightPath.Contains('\\') && !rightPath.Contains('/');
+        return leftBare != rightBare;
+    }
+
+    private static string WorkspaceLeaf(string path)
+    {
+        var slash = Math.Max(path.LastIndexOf('\\'), path.LastIndexOf('/'));
+        return slash >= 0 ? path[(slash + 1)..] : path;
     }
 
     private static string? WorkspacePath(AgentTaskEvent evt)
@@ -734,10 +888,112 @@ public sealed class TaskQueueEngine
             || text.Equals("Task Running", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>用新事件覆盖一张已有卡片。running 被翻成终态后，清掉同任务残留的旧 running。</summary>
+    private void ReplaceMerged(int index, AgentTaskEvent evt)
+    {
+        var wasRunning = _items[index].IsRunning;
+        _items[index] = MergeEvent(_items[index], evt);
+        if (wasRunning && !_items[index].IsRunning)
+        {
+            RemoveResidualRunning(index);
+        }
+    }
+
+    /// <summary>
+    /// 完成事件翻转一张 running 后，同来源、同 ContextKey 上还挂着的旧工具卡片一并去掉。
+    /// 双方都有且不同的对话标题时保留，避免删掉同一工作区里的另一段会话。
+    /// </summary>
+    private void RemoveResidualRunning(int keptIndex)
+    {
+        var kept = _items[keptIndex];
+        for (var i = _items.Count - 1; i >= 0; i--)
+        {
+            if (i == keptIndex)
+            {
+                continue;
+            }
+
+            var item = _items[i];
+            if (!item.IsRunning
+                || !string.Equals(item.SourceId, kept.SourceId, StringComparison.Ordinal)
+                || !string.Equals(item.ContextKey, kept.ContextKey, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var residualTitle = ReadPayload(item, AgentTaskEvent.ConversationTitleKey);
+            var keptTitle = ReadPayload(kept, AgentTaskEvent.ConversationTitleKey);
+            if (residualTitle is not null
+                && (keptTitle is null || !residualTitle.Equals(keptTitle, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            _items.RemoveAt(i);
+        }
+    }
+
+    /// <summary>
+    /// ContextKey 对不上时，用同一扇窗口上的 running 卡片接住工具心跳。
+    /// 双方都有且不同的对话标题时不合并。
+    /// </summary>
+    private int FindSameWindowRunningIndex(AgentTaskEvent evt)
+    {
+        var host = ReadPayload(evt, AgentTaskEvent.HostHwndKey);
+        if (host is null)
+        {
+            return -1;
+        }
+
+        var toolOnly = ReadPayload(evt, AgentTaskEvent.ToolActionKey) is not null
+            && WorkspacePath(evt) is null;
+        var noTitle = !HasRealTitle(evt);
+        var index = -1;
+        var best = DateTimeOffset.MinValue;
+        for (var i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            if (!item.IsRunning
+                || !string.Equals(item.SourceId, evt.SourceId, StringComparison.Ordinal)
+                || !ConversationTitlesCompatible(item, evt))
+            {
+                continue;
+            }
+
+            var itemHost = ReadPayload(item, AgentTaskEvent.HostHwndKey);
+            if (itemHost is null || !string.Equals(itemHost, host, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!SameWorkspace(item, evt) && !toolOnly && !noTitle)
+            {
+                continue;
+            }
+
+            if (index < 0 || item.Timestamp >= best)
+            {
+                best = item.Timestamp;
+                index = i;
+            }
+        }
+
+        return index;
+    }
+
+    /// <summary>带工具动作、又没有工作区的 running。对不上现有窗口时不能单独上岛。</summary>
+    private static bool IsUnanchoredToolHeartbeat(AgentTaskEvent evt)
+    {
+        return evt.IsRunning
+            && ReadPayload(evt, AgentTaskEvent.ToolActionKey) is not null
+            && WorkspacePath(evt) is null;
+    }
+
     /// <summary>
     /// 找到同 <c>SourceId + ContextKey</c> 的最近一条 running 卡片。
+    /// 双方对话标题都有且不同时跳过。
     /// </summary>
-    private int FindLatestRunningIndex(string sourceId, string contextKey)
+    private int FindLatestRunningIndex(AgentTaskEvent evt)
     {
         var index = -1;
         var best = DateTimeOffset.MinValue;
@@ -745,8 +1001,9 @@ public sealed class TaskQueueEngine
         {
             var item = _items[i];
             if (!item.IsRunning
-                || !string.Equals(item.SourceId, sourceId, StringComparison.Ordinal)
-                || !string.Equals(item.ContextKey, contextKey, StringComparison.Ordinal))
+                || !string.Equals(item.SourceId, evt.SourceId, StringComparison.Ordinal)
+                || !string.Equals(item.ContextKey, evt.ContextKey, StringComparison.Ordinal)
+                || !ConversationTitlesCompatible(item, evt))
             {
                 continue;
             }

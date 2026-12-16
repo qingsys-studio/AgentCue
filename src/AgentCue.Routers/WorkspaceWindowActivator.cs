@@ -306,7 +306,7 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
             return null;
         }
 
-        var leaf = SessionLocator.WorkspaceLeaf(workspaceHint);
+        var leaf = string.IsNullOrWhiteSpace(workspaceHint) ? null : LeafName(workspaceHint);
         if (!string.IsNullOrWhiteSpace(leaf) && leaf.Length >= 3)
         {
             var titled = new List<DesktopWindow>();

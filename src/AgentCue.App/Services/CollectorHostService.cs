@@ -255,7 +255,7 @@ internal sealed class CollectorHostService : IAsyncDisposable
     }
 
     /// <summary>
-    /// 每 60 秒清一次滞留超过 30 分钟的 running 卡片。启动时先清一次，避免上次中断留下的僵尸再多等一分钟。
+    /// 每 60 秒清一次滞留超过 10 分钟的 running 卡片。启动时先清一次，避免上次中断留下的僵尸再多等一分钟。
     /// </summary>
     private void StartRunningPruneLoop()
     {

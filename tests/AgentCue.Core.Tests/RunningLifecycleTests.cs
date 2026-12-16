@@ -6,7 +6,7 @@ namespace AgentCue.Core.Tests;
 
 /// <summary>
 /// running 卡片的生命周期：同 SourceId + ContextKey 重置、终态原地翻转且路由不降级、
-/// 30 分钟 TTL 只清理过期 running。全部使用内存存储和注入时钟。
+/// TTL 只清理过期 running。默认阈值是 10 分钟。全部使用内存存储和注入时钟。
 /// </summary>
 public class RunningLifecycleTests
 {
@@ -102,7 +102,7 @@ public class RunningLifecycleTests
     public async Task Prune_KeepsRunningAtExactTtlBoundary()
     {
         var engine = Engine();
-        await engine.EnqueueEventAsync(Event("edge", AgentTaskKind.Running, Now.AddMinutes(-30), "workspace", "刚好 30 分钟"));
+        await engine.EnqueueEventAsync(Event("edge", AgentTaskKind.Running, Now.AddMinutes(-10), "workspace", "刚好 10 分钟"));
 
         await engine.PruneStaleRunning(TaskQueueEngine.DefaultRunningTtl);
 

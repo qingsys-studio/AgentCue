@@ -123,13 +123,6 @@ public partial class App : Application
         base.OnExit(e);
     }
 
-    private static void WriteSessionNavLog(string line)
-    {
-        const string prefix = "[uia] ";
-        var body = line.StartsWith(prefix, StringComparison.Ordinal) ? line[prefix.Length..] : line;
-        DiagnosticLog.Write("uia", body, true);
-    }
-
     private void OnForegroundDwelled(object? sender, ForegroundDwellEventArgs e)
     {
         if (_viewModel is null)
@@ -186,15 +179,11 @@ public partial class App : Application
                     tabSwitcher: new BrowserTabUiaSwitcher(diagnosticsEnabled: rules.EnableDiagnosticsLog)),
                 new TerminalWindowActivator()
             ]);
-            var sessions = new SessionNavigator(
-                UiaSessionTree.Read,
-                log: rules.EnableDiagnosticsLog ? WriteSessionNavLog : null);
             var viewModel = new IslandViewModel(
                 engine,
                 Dispatcher,
                 router,
-                localization: localization,
-                sessionNavigator: sessions);
+                localization: localization);
             _foreground = new ForegroundWindowMonitor();
             _foreground.ForegroundDwelled += OnForegroundDwelled;
             _foreground.Start();

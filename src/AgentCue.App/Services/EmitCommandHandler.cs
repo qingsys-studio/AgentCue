@@ -364,7 +364,7 @@ public static class EmitCommandHandler
 
     /// <summary>
     /// 可见宿主句柄：显式 hwnd、终端升级得到的句柄，或上下文里已经捕获的顶层窗口。
-    /// 最终路由是 workspace / app-window / hwnd 都写同一份，供二级穿透和跨通道合并使用。
+    /// 最终路由是 workspace / app-window / hwnd 都写同一份，供跨通道合并和窗口激活使用。
     /// </summary>
     private static long? ResolveHostHwnd(
         long? hwndRoute,

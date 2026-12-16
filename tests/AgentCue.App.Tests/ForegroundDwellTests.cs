@@ -4,7 +4,6 @@ using AgentCue.App.ViewModels;
 using AgentCue.Core.Abstractions;
 using AgentCue.Core.Engine;
 using AgentCue.Core.Models;
-using AgentCue.Routers;
 
 namespace AgentCue.App.Tests;
 
@@ -17,7 +16,7 @@ public class ForegroundDwellTests
     public async Task SingleCompletedCard_SameHwnd_IsDismissed()
     {
         var engine = await EngineWith(Card("done", AgentTaskKind.Completed, "对话A", "对话A"));
-        var viewModel = ViewModel(engine, activeTitle: null);
+        var viewModel = ViewModel(engine);
 
         await viewModel.OnForegroundDwelledAsync(Host);
 
@@ -25,18 +24,19 @@ public class ForegroundDwellTests
     }
 
     [Fact]
-    public async Task ParallelCompletedCards_RemoveOnlyTheActiveConversation()
+    public async Task ParallelCompletedCards_SameWindow_KeepsAll()
     {
         var engine = await EngineWith(
             Card("card-a", AgentTaskKind.Completed, "对话A", "对话A"),
             Card("card-b", AgentTaskKind.Completed, "对话B", "对话B"));
-        var viewModel = ViewModel(engine, activeTitle: "对话A");
+        var viewModel = ViewModel(engine);
 
         await viewModel.OnForegroundDwelledAsync(Host);
 
-        var left = Assert.Single(engine.GetSnapshot());
-        Assert.Equal("card-b", left.EventId);
-        Assert.Equal("对话B", left.Title);
+        var items = engine.GetSnapshot();
+        Assert.Equal(2, items.Count);
+        Assert.Contains(items, item => item.EventId == "card-a");
+        Assert.Contains(items, item => item.EventId == "card-b");
     }
 
     [Fact]
@@ -45,7 +45,7 @@ public class ForegroundDwellTests
         var engine = await EngineWith(
             Card("run", AgentTaskKind.Running, "对话A", "对话A"),
             Card("wait", AgentTaskKind.ActionRequired, "对话B", "对话B"));
-        var viewModel = ViewModel(engine, activeTitle: "对话A");
+        var viewModel = ViewModel(engine);
 
         await viewModel.OnForegroundDwelledAsync(Host);
 
@@ -71,14 +71,13 @@ public class ForegroundDwellTests
         Assert.Equal(TimeSpan.FromMilliseconds(1800), ForegroundWindowMonitor.DefaultDwell);
     }
 
-    private static IslandViewModel ViewModel(TaskQueueEngine engine, string? activeTitle)
+    private static IslandViewModel ViewModel(TaskQueueEngine engine)
     {
         var localization = new LocalizationService("zh-CN", regionHint: () => "zh-CN");
         return new IslandViewModel(
             engine,
             Dispatcher.CurrentDispatcher,
-            localization: localization,
-            sessionNavigator: new ScriptedSessions(activeTitle));
+            localization: localization);
     }
 
     private static async Task<TaskQueueEngine> EngineWith(params AgentTaskEvent[] events)
@@ -110,26 +109,6 @@ public class ForegroundDwellTests
                 [AgentTaskEvent.ConversationTitleKey] = conversation
             },
             kind);
-    }
-
-    private sealed class ScriptedSessions : ISessionNavigator
-    {
-        private readonly string? _title;
-
-        public ScriptedSessions(string? title)
-        {
-            _title = title;
-        }
-
-        public Task<bool> TryOpenSessionAsync(SessionFocusRequest request, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(false);
-        }
-
-        public string? TryGetActiveSessionTitle(IntPtr hwnd)
-        {
-            return _title;
-        }
     }
 
     private sealed class MemoryStore : IQueueStore

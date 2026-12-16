@@ -14,15 +14,15 @@ namespace AgentCue.Core.Engine;
 /// </para>
 /// <para>
 /// <c>running</c> 按 <c>SourceId + ContextKey</c> 维持一张进行中卡片，
-/// 后续的完成或待确认会原地翻转它；滞留过久的 running 卡片由 TTL 清理。
+/// 后续的完成或待确认会原地翻转它；超过 10 分钟没有心跳的 running 卡片由 TTL 清理。
 /// </para>
 /// </summary>
 public sealed class TaskQueueEngine
 {
     public static readonly TimeSpan DefaultDebounceWindow = TimeSpan.FromMilliseconds(3000);
 
-    /// <summary>running 卡片的默认存活时间。超过该时长仍无人翻转，视为僵尸并移除。</summary>
-    public static readonly TimeSpan DefaultRunningTtl = TimeSpan.FromMinutes(30);
+    /// <summary>running 卡片的默认存活时间。超过 10 分钟仍没有新心跳刷新时间戳，视为僵尸并移除。</summary>
+    public static readonly TimeSpan DefaultRunningTtl = TimeSpan.FromMinutes(10);
 
     private readonly IQueueStore _store;
     private readonly TimeSpan _debounceWindow;
@@ -61,15 +61,41 @@ public sealed class TaskQueueEngine
         {
             var loaded = await _store.LoadAsync(ct).ConfigureAwait(false);
             _items.Clear();
+            var droppedRunning = false;
             if (loaded is not null)
             {
                 foreach (var item in loaded)
                 {
+                    // 冷启动不把上次没收到 Stop 的 running 挂回灵动岛。
+                    // completed 与 action-required 照常恢复。
+                    if (item.IsRunning)
+                    {
+                        droppedRunning = true;
+                        continue;
+                    }
+
                     _items.Add(Copy(item));
                 }
             }
 
             snapshot = SnapshotItems();
+            if (droppedRunning)
+            {
+                try
+                {
+                    await _store.SaveAsync(snapshot, ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    _items.Clear();
+                    foreach (var item in loaded!)
+                    {
+                        _items.Add(Copy(item));
+                    }
+
+                    throw;
+                }
+            }
         }
         finally
         {
@@ -231,6 +257,12 @@ public sealed class TaskQueueEngine
     /// </para>
     /// </summary>
     private void ApplyEnqueue(AgentTaskEvent evt)
+    {
+        MergeIncoming(evt);
+        RemoveWorkspaceLessRunningOnSameHost(evt);
+    }
+
+    private void MergeIncoming(AgentTaskEvent evt)
     {
         // 通知中心撤回：只推进仍在等待确认的那张 toast 卡片，不另起一张，也不把已完成的卡片打回 running。
         if (IsToastResume(evt))
@@ -994,6 +1026,47 @@ public sealed class TaskQueueEngine
         if (wasRunning && !_items[index].IsRunning)
         {
             RemoveResidualRunning(index);
+        }
+    }
+
+    /// <summary>
+    /// 同窗口的 completed 落地后，清掉同来源、同 hostHwnd、没有工作区路径的旧 running。
+    /// 这类卡片通常是窗口标题兜底（例如 “Grok Build 3.33.38”）。
+    /// 载荷里带有有效 workspacePath 的 running 保持不动；时间戳晚于本次 completed 的也不动。
+    /// </summary>
+    private void RemoveWorkspaceLessRunningOnSameHost(AgentTaskEvent evt)
+    {
+        if (!string.Equals(evt.NormalizedKind, AgentTaskKind.Completed, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var host = ReadPayload(evt, AgentTaskEvent.HostHwndKey);
+        if (host is null)
+        {
+            return;
+        }
+
+        for (var i = _items.Count - 1; i >= 0; i--)
+        {
+            var item = _items[i];
+            if (!item.IsRunning || !SameSource(item, evt))
+            {
+                continue;
+            }
+
+            var itemHost = ReadPayload(item, AgentTaskEvent.HostHwndKey);
+            if (itemHost is null || !string.Equals(itemHost, host, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (WorkspacePath(item) is not null || item.Timestamp > evt.Timestamp)
+            {
+                continue;
+            }
+
+            _items.RemoveAt(i);
         }
     }
 

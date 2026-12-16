@@ -38,7 +38,6 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     private readonly TaskRouter? _router;
     private readonly Func<AgentTaskEvent, Task> _route;
     private readonly LocalizationService _l10n;
-    private readonly ISessionNavigator? _sessions;
     private int _mockSequence;
     private IslandVisualState _visualState = IslandVisualState.Idle;
     private int _pendingCount;
@@ -64,8 +63,7 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         Dispatcher dispatcher,
         TaskRouter? router = null,
         Func<AgentTaskEvent, Task>? route = null,
-        LocalizationService? localization = null,
-        ISessionNavigator? sessionNavigator = null)
+        LocalizationService? localization = null)
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(dispatcher);
@@ -74,7 +72,6 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         _router = router;
         _route = route ?? DefaultRouteAsync;
         _l10n = localization ?? LocalizationService.Current;
-        _sessions = sessionNavigator;
         _headerText = _l10n.Format("Island.Header", 0);
         Tasks = new ObservableCollection<AgentTaskEvent>();
         ToggleExpandCommand = new RelayCommand(_ => ToggleExpand());
@@ -388,45 +385,16 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
-        if (matched.Count == 1)
-        {
-            var only = matched[0];
-            if (string.Equals(only.NormalizedKind, AgentTaskKind.Completed, StringComparison.Ordinal))
-            {
-                await _engine.DismissAsync(only.EventId).ConfigureAwait(true);
-            }
-
-            return;
-        }
-
-        string? active = null;
-        if (_sessions is not null)
-        {
-            try
-            {
-                active = _sessions.TryGetActiveSessionTitle(hwnd);
-            }
-            catch (Exception)
-            {
-                active = null;
-            }
-        }
-
-        if (string.IsNullOrWhiteSpace(active))
+        if (matched.Count != 1)
         {
             return;
         }
 
-        var hits = matched
-            .Where(item => string.Equals(item.NormalizedKind, AgentTaskKind.Completed, StringComparison.Ordinal))
-            .Where(item => SessionTitleMatches(item, active))
-            .ToList();
-        if (hits.Count != 1)
+        var only = matched[0];
+        if (string.Equals(only.NormalizedKind, AgentTaskKind.Completed, StringComparison.Ordinal))
         {
-            return;
+            await _engine.DismissAsync(only.EventId).ConfigureAwait(true);
         }
-
-        await _engine.DismissAsync(hits[0].EventId).ConfigureAwait(true);
     }
 
     private static bool OwnsHwnd(AgentTaskEvent evt, IntPtr hwnd)
@@ -440,37 +408,6 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         return evt.RoutePayload.TryGetValue(key, out var text)
             && HwndWindowActivator.TryParseHwnd(text, out var parsed)
             && parsed == hwnd;
-    }
-
-    private static bool SessionTitleMatches(AgentTaskEvent evt, string active)
-    {
-        var activeText = active.Trim();
-        if (evt.RoutePayload.TryGetValue(AgentTaskEvent.ConversationTitleKey, out var conversation)
-            && TitlesOverlap(conversation, activeText))
-        {
-            return true;
-        }
-
-        return TitlesOverlap(evt.Title, activeText);
-    }
-
-    private static bool TitlesOverlap(string? candidate, string active)
-    {
-        if (string.IsNullOrWhiteSpace(candidate) || active.Length < 2)
-        {
-            return false;
-        }
-
-        var text = candidate.Trim();
-        if (text.Length < 2)
-        {
-            return false;
-        }
-
-        return text.StartsWith(active, StringComparison.OrdinalIgnoreCase)
-            || active.StartsWith(text, StringComparison.OrdinalIgnoreCase)
-            || text.Contains(active, StringComparison.OrdinalIgnoreCase)
-            || active.Contains(text, StringComparison.OrdinalIgnoreCase);
     }
 
     public Task DismissTaskAsync(string eventId)
@@ -659,10 +596,6 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         }
 
         var activated = await _router.ActivateAsync(task).ConfigureAwait(true);
-        if (activated)
-        {
-            await TryPierceSessionAsync(task).ConfigureAwait(true);
-        }
 
         // 出队由 SelectTaskAsync 按卡片状态决定。这里失败时只在窗口确实不存在时轻提示，
         // 不能把“没抢到前台”说成“已关闭”，更不能顺手删掉执行中卡片。
@@ -671,35 +604,6 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
             NotificationRaised?.Invoke(this, new IslandNotificationEventArgs(
                 _l10n.Get("Balloon.AgentCue"),
                 _l10n.Get("Island.TargetClosed")));
-        }
-    }
-
-    /// <summary>
-    /// 一级激活已经把宿主窗口置顶。这里再按对话指纹或工作区名切入标签，失败就停在宿主窗口上。
-    /// </summary>
-    private async Task TryPierceSessionAsync(AgentTaskEvent task)
-    {
-        if (_sessions is null)
-        {
-            return;
-        }
-
-        try
-        {
-            var request = SessionFocusRequest.FromEvent(
-                task,
-                HwndWindowActivator.IsLiveWindow,
-                HwndWindowActivator.TryGetForegroundWindow);
-            if (request is null)
-            {
-                return;
-            }
-
-            await _sessions.TryOpenSessionAsync(request).ConfigureAwait(true);
-        }
-        catch (Exception)
-        {
-            // 二级穿透失败时停留在已经置顶的宿主窗口。
         }
     }
 

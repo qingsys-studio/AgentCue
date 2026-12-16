@@ -102,7 +102,7 @@ public sealed class HwndWindowActivator : ITargetActivator
         return Win32Native.TryReadWindowText(hwnd);
     }
 
-    /// <summary>当前前台顶层窗口。一级激活成功后，没有载荷句柄时用它做二级穿透的起点。</summary>
+    /// <summary>当前前台顶层窗口。没有载荷句柄时用它作为宿主窗口的起点。</summary>
     public static IntPtr TryGetForegroundWindow()
     {
         return Win32Native.TryGetForegroundWindow();

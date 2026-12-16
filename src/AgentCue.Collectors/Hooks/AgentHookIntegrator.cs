@@ -33,6 +33,18 @@ public sealed class AgentHookIntegrator
     /// <summary>停止失败时上报 action-required。官方事件名，无 matcher。</summary>
     public const string StopFailureKey = "StopFailure";
 
+    /// <summary>Claude Code 工具调用开始。等待决定被用户处理后，用它把卡片翻回 running。</summary>
+    public const string PreToolUseKey = "PreToolUse";
+
+    /// <summary>Claude Code 工具调用结束。仍处于本轮执行中，继续上报 running 心跳。</summary>
+    public const string PostToolUseKey = "PostToolUse";
+
+    /// <summary>Cursor 工具调用前的 running 心跳，与 Claude 的 PreToolUse 对齐。</summary>
+    public const string CursorPreToolUseKey = "preToolUse";
+
+    /// <summary>Cursor 工具调用后的 running 心跳。</summary>
+    public const string CursorPostToolUseKey = "postToolUse";
+
     /// <summary>Cursor 扁平钩子：提交提示前上报 running。</summary>
     public const string BeforeSubmitPromptKey = "beforeSubmitPrompt";
 
@@ -219,7 +231,9 @@ public sealed class AgentHookIntegrator
             CursorHooksPath,
             ensureVersion: true,
             (key: "stop", command: stopCommand),
-            (key: BeforeSubmitPromptKey, command: BuildCursorRunningCommand()));
+            (key: BeforeSubmitPromptKey, command: BuildCursorRunningCommand()),
+            (key: CursorPreToolUseKey, command: BuildCursorRunningCommand()),
+            (key: CursorPostToolUseKey, command: BuildCursorRunningCommand()));
     }
 
     private bool TryIntegrateClaudeCode()
@@ -312,7 +326,8 @@ public sealed class AgentHookIntegrator
     /// <summary>
     /// Claude Code (<c>~/.claude/settings.json</c>) 的钩子托管：
     /// 严格按官方两层嵌套格式维护 <c>hooks.Stop</c>、<c>hooks.Notification</c>、
-    /// <c>hooks.UserPromptSubmit</c> 与 <c>hooks.StopFailure</c>。
+    /// <c>hooks.UserPromptSubmit</c>、<c>hooks.StopFailure</c>、
+    /// <c>hooks.PreToolUse</c> 与 <c>hooks.PostToolUse</c>。
     /// <list type="bullet">
     ///   <item>旧版 AgentCue 写入的小写 <c>stop</c> 条目会被迁移清理（仅清 AgentCue 条目）。</item>
     ///   <item>旧版扁平条目（<c>{ "command": ... }</c> / <c>{ "matcher": ..., "command": ... }</c>）
@@ -365,7 +380,19 @@ public sealed class AgentHookIntegrator
             return false;
         }
 
-        changed |= stopChanged | notificationChanged | runningChanged | failureChanged;
+        // 用户批准后工具重新执行：同一条 running 命令，幂等写入，内容不变不落盘。
+        if (!MergeClaudeEvent(hooks, PreToolUseKey, runningCommand, matcher: null, path, out var preToolChanged))
+        {
+            return false;
+        }
+
+        if (!MergeClaudeEvent(hooks, PostToolUseKey, runningCommand, matcher: null, path, out var postToolChanged))
+        {
+            return false;
+        }
+
+        changed |= stopChanged | notificationChanged | runningChanged | failureChanged
+            | preToolChanged | postToolChanged;
         if (changed || !existed)
         {
             WriteJson(path, root, existed);
@@ -862,7 +889,11 @@ public sealed class AgentHookIntegrator
                      "notification",
                      UserPromptSubmitKey,
                      StopFailureKey,
-                     BeforeSubmitPromptKey
+                     PreToolUseKey,
+                     PostToolUseKey,
+                     BeforeSubmitPromptKey,
+                     CursorPreToolUseKey,
+                     CursorPostToolUseKey
                  })
         {
             if (hooks[key] is not JsonArray array)

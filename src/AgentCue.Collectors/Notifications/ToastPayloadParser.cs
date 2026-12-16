@@ -71,9 +71,8 @@ public sealed class ToastPayloadParser
     /// "Approval needed"、Claude 的 "permission required"。
     /// </para>
     /// <para>
-    /// 刻意不含孤立的 "allow" / "ok" 单词：它们会把 "All tests passed, ok to merge"、
-    /// "Updated allowlist" 之类纯完成消息误判成催办。需要表达"允许执行"时，
-    /// 只收窄到高置信度的<b>多词短语</b>（如 "allow command" / "grant access"）。
+    /// 孤立的 "ok" 仍然排除。"allow" / "consent" 按整词匹配，因此
+    /// "Updated allowlist"、"Allowed 3 hosts" 不会被当成催办。
     /// </para>
     /// </summary>
     private static readonly string[] ActionRequiredMarkers =
@@ -90,6 +89,10 @@ public sealed class ToastPayloadParser
         "需要你",
         "待确认",
         "待审批",
+        "等待决定",
+        "授权",
+        "批准",
+        "确认",
         // ---- 中文审批/输入请求的常见措辞（缺一条就会漏拦截，被当成完成吞掉）----
         "需要输入",
         "需要你输入",
@@ -578,6 +581,32 @@ public sealed class ToastPayloadParser
             {
                 return true;
             }
+        }
+
+        // 整词，避免 allowlist / Allowed 把完成通知误判成审批。
+        return ContainsWholeWord(text, "allow") || ContainsWholeWord(text, "consent");
+    }
+
+    private static bool ContainsWholeWord(string text, string word)
+    {
+        var index = 0;
+        while (index < text.Length)
+        {
+            var found = text.IndexOf(word, index, StringComparison.OrdinalIgnoreCase);
+            if (found < 0)
+            {
+                return false;
+            }
+
+            var beforeOk = found == 0 || !char.IsLetterOrDigit(text[found - 1]);
+            var after = found + word.Length;
+            var afterOk = after >= text.Length || !char.IsLetterOrDigit(text[after]);
+            if (beforeOk && afterOk)
+            {
+                return true;
+            }
+
+            index = found + word.Length;
         }
 
         return false;

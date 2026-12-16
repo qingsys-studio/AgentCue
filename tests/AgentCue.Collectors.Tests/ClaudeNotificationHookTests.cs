@@ -111,6 +111,26 @@ public class ClaudeNotificationHookTests
                       }
                     ]
                   }
+                ],
+                "PreToolUse": [
+                  {
+                    "hooks": [
+                      {
+                        "type": "command",
+                        "command": "RUNNING"
+                      }
+                    ]
+                  }
+                ],
+                "PostToolUse": [
+                  {
+                    "hooks": [
+                      {
+                        "type": "command",
+                        "command": "RUNNING"
+                      }
+                    ]
+                  }
                 ]
               }
             }

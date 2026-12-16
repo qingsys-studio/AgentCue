@@ -51,6 +51,15 @@ public sealed record AgentTaskEvent(
     /// </summary>
     public const string TitleFallbackKey = "titleFallback";
 
+    /// <summary>RoutePayload 中的对话标题指纹。只放在载荷字典里，不作为事件顶层字段序列化。</summary>
+    public const string ConversationTitleKey = "conversationTitle";
+
+    /// <summary>RoutePayload 中的宿主顶层窗口句柄（十进制）。只放在载荷字典里。</summary>
+    public const string HostHwndKey = "hostHwnd";
+
+    /// <summary>RoutePayload 中的工具动作摘要。心跳合并时用来刷新副标题。</summary>
+    public const string ToolActionKey = "toolAction";
+
     /// <summary>
     /// 当前标题是否应随界面语言切换。
     /// 命中系统兜底标记，或标题恰好是已知的默认文案（中英两套）时返回对应语义；

@@ -245,6 +245,13 @@ public sealed class TaskQueueEngine
             return;
         }
 
+        // 会话编号对不上时，等待决定的卡片仍可能就是同一扇窗口里的那件事。
+        // 用宿主句柄或工作区把它原地翻成 running / completed，不另起一张卡。
+        if (!evt.IsActionRequired && TryFlipActionRequiredAnchor(evt))
+        {
+            return;
+        }
+
         // 没有会话 UUID 时，3 秒内的跨源 running 仍可能是同一次提交：
         // Cursor 与 Claude 会各报一条，其中一条标题常回落成「任务执行中」。
         if (evt.IsRunning)
@@ -359,7 +366,68 @@ public sealed class TaskQueueEngine
             merged = merged with { SourceId = existing.SourceId };
         }
 
-        return merged;
+        return PreserveRunningContext(existing, incoming, merged);
+    }
+
+    /// <summary>
+    /// 同会话 running 心跳若只带兜底标题，不能盖掉已经显示的工程名或用户提示词。
+    /// 时间戳照常前进；新的工具动作副标题可以换上。
+    /// </summary>
+    private static AgentTaskEvent PreserveRunningContext(
+        AgentTaskEvent existing,
+        AgentTaskEvent incoming,
+        AgentTaskEvent merged)
+    {
+        if (!existing.IsRunning || !incoming.IsRunning || !IsFallbackHeartbeat(incoming) || !HasRealTitle(existing))
+        {
+            return merged;
+        }
+
+        var payload = new Dictionary<string, string>(merged.RoutePayload, StringComparer.Ordinal);
+        if (!existing.RoutePayload.TryGetValue(AgentTaskEvent.TitleFallbackKey, out _))
+        {
+            payload.Remove(AgentTaskEvent.TitleFallbackKey);
+        }
+
+        var existingConversation = ReadPayload(existing, AgentTaskEvent.ConversationTitleKey);
+        var incomingConversation = ReadPayload(incoming, AgentTaskEvent.ConversationTitleKey);
+        if (existingConversation is not null
+            && (incomingConversation is null || AgentTaskEvent.IsKnownFallbackTitle(incomingConversation)))
+        {
+            payload[AgentTaskEvent.ConversationTitleKey] = existingConversation;
+        }
+
+        var subtitle = existing.Subtitle;
+        var tool = ReadPayload(incoming, AgentTaskEvent.ToolActionKey);
+        if (tool is not null)
+        {
+            subtitle = tool;
+            payload[AgentTaskEvent.ToolActionKey] = tool;
+        }
+
+        return merged with
+        {
+            EventId = existing.EventId,
+            Title = existing.Title,
+            Subtitle = subtitle,
+            RoutePayload = payload
+        };
+    }
+
+    private static bool IsFallbackHeartbeat(AgentTaskEvent evt)
+    {
+        if (AgentTaskEvent.IsKnownFallbackTitle(evt.Title))
+        {
+            return true;
+        }
+
+        return evt.RoutePayload.TryGetValue(AgentTaskEvent.TitleFallbackKey, out var marker)
+            && marker.Equals(AgentTaskKind.Running, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasRealTitle(AgentTaskEvent evt)
+    {
+        return !string.IsNullOrWhiteSpace(evt.Title) && !AgentTaskEvent.IsKnownFallbackTitle(evt.Title);
     }
 
     /// <summary>
@@ -450,6 +518,117 @@ public sealed class TaskQueueEngine
         }
 
         return index;
+    }
+
+    /// <summary>
+    /// 把一条等待决定的卡片原地翻成后续的 running / completed。
+    /// 位置、事件编号和原路由都保持不变，只更新语义、标题和时间戳。
+    /// </summary>
+    private bool TryFlipActionRequiredAnchor(AgentTaskEvent evt)
+    {
+        var index = FindActionRequiredAnchor(evt);
+        if (index < 0 || evt.Timestamp < _items[index].Timestamp)
+        {
+            return false;
+        }
+
+        _items[index] = FlipActionRequired(_items[index], evt);
+        return true;
+    }
+
+    /// <summary>
+    /// 在等待决定的卡片里找同一扇窗口或同一个工作区。
+    /// 双方都写了宿主句柄且不一致时，视为不同窗口，不再用工作区兜底。
+    /// 双方都有对话标题且不一致时，视为并行会话，不能合并。
+    /// </summary>
+    private int FindActionRequiredAnchor(AgentTaskEvent evt)
+    {
+        var host = ReadPayload(evt, AgentTaskEvent.HostHwndKey);
+        var bestHost = -1;
+        var bestHostTime = DateTimeOffset.MinValue;
+        var bestWorkspace = -1;
+        var bestWorkspaceTime = DateTimeOffset.MinValue;
+        for (var i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            if (!item.IsActionRequired || !ConversationTitlesCompatible(item, evt))
+            {
+                continue;
+            }
+
+            var itemHost = ReadPayload(item, AgentTaskEvent.HostHwndKey);
+            if (host is not null && itemHost is not null
+                && !string.Equals(host, itemHost, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var hostMatch = host is not null && itemHost is not null
+                && string.Equals(host, itemHost, StringComparison.Ordinal);
+            if (hostMatch)
+            {
+                if (bestHost < 0 || item.Timestamp >= bestHostTime)
+                {
+                    bestHost = i;
+                    bestHostTime = item.Timestamp;
+                }
+
+                continue;
+            }
+
+            if (SameWorkspace(item, evt)
+                && (bestWorkspace < 0 || item.Timestamp >= bestWorkspaceTime))
+            {
+                bestWorkspace = i;
+                bestWorkspaceTime = item.Timestamp;
+            }
+        }
+
+        return bestHost >= 0 ? bestHost : bestWorkspace;
+    }
+
+    private static bool ConversationTitlesCompatible(AgentTaskEvent existing, AgentTaskEvent incoming)
+    {
+        var left = ReadPayload(existing, AgentTaskEvent.ConversationTitleKey);
+        var right = ReadPayload(incoming, AgentTaskEvent.ConversationTitleKey);
+        if (left is null || right is null)
+        {
+            return true;
+        }
+
+        return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ReadPayload(AgentTaskEvent evt, string key)
+    {
+        if (evt.RoutePayload.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value))
+        {
+            return value.Trim();
+        }
+
+        return null;
+    }
+
+    private static AgentTaskEvent FlipActionRequired(AgentTaskEvent existing, AgentTaskEvent incoming)
+    {
+        var payload = new Dictionary<string, string>(existing.RoutePayload, StringComparer.Ordinal);
+        foreach (var pair in incoming.RoutePayload)
+        {
+            if (!string.IsNullOrWhiteSpace(pair.Value))
+            {
+                payload[pair.Key] = pair.Value;
+            }
+        }
+
+        return existing with
+        {
+            Title = string.IsNullOrWhiteSpace(incoming.Title) ? existing.Title : incoming.Title,
+            Subtitle = string.IsNullOrWhiteSpace(incoming.Subtitle) ? existing.Subtitle : incoming.Subtitle,
+            Kind = incoming.Kind,
+            State = incoming.State,
+            Timestamp = incoming.Timestamp,
+            RoutePayload = payload
+        };
     }
 
     /// <summary>

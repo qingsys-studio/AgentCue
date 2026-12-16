@@ -72,6 +72,19 @@ internal static class Win32Native
         return wasIconic && IsWindow(hwnd) && !IsIconic(hwnd);
     }
 
+    /// <summary>当前前台窗口。失败时返回 <see cref="IntPtr.Zero"/>。</summary>
+    public static IntPtr TryGetForegroundWindow()
+    {
+        try
+        {
+            return GetForegroundWindow();
+        }
+        catch (Exception)
+        {
+            return IntPtr.Zero;
+        }
+    }
+
     /// <summary>句柄是否仍指向一个存在的窗口。已销毁的 Electron 子窗口在这里为 false。</summary>
     public static bool IsWindowAlive(IntPtr hwnd)
     {
@@ -150,6 +163,24 @@ internal static class Win32Native
             return true;
         }, IntPtr.Zero);
         return list;
+    }
+
+    /// <summary>读取顶层窗口标题。句柄无效或调用失败时返回空字符串。</summary>
+    public static string TryReadWindowText(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            return ReadTitle(hwnd);
+        }
+        catch (Exception)
+        {
+            return string.Empty;
+        }
     }
 
     private static string ReadTitle(IntPtr hwnd)

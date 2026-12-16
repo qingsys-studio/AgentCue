@@ -177,7 +177,8 @@ public class TaskKindTests
             "c1", "claude", "session-1", T0.AddSeconds(1), "任务已完成"));
 
         var only = Assert.Single(engine.GetSnapshot());
-        Assert.Equal("c1", only.EventId);
+        Assert.Equal("a1", only.EventId);
+        Assert.Equal("任务已完成", only.Title);
         Assert.Equal(AgentTaskKind.Completed, only.Kind);
         Assert.False(only.IsActionRequired);
     }

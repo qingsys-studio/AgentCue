@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using AgentCue.Core.Config;
 using AgentCue.Core.Models;
 using AgentCue.Core.Storage;
+using AgentCue.Routers;
 
 namespace AgentCue.App.Services;
 
@@ -120,7 +121,8 @@ public static class EmitCommandHandler
         IReadOnlyList<string> args,
         string? inputJson,
         TerminalContextDetector.TerminalContext? terminal,
-        IntPtr? ancestorHwnd = null)
+        IntPtr? ancestorHwnd = null,
+        Func<long, string?>? readWindowTitle = null)
     {
         var options = ParseArgs(args);
         var stdin = ParseJson(inputJson);
@@ -150,8 +152,16 @@ public static class EmitCommandHandler
             options.GetValueOrDefault("workspace"),
             ExtractWorkspace(stdin),
             terminal?.WorkspacePath);
-        var title = FirstNonEmpty(options.GetValueOrDefault("title"), ExtractTitle(stdin, workspace));
         var kind = ResolveKind(options);
+        var hostHwnd = ResolveHostHwnd(hwndRoute, ancestorHwnd, terminal);
+        var titleFromWindow = false;
+        var title = FirstNonEmpty(options.GetValueOrDefault("title"), ExtractTitle(stdin, workspace));
+        if (string.IsNullOrWhiteSpace(title) && hostHwnd is > 0)
+        {
+            title = TryHostWindowTitle(hostHwnd.Value, readWindowTitle);
+            titleFromWindow = !string.IsNullOrWhiteSpace(title);
+        }
+
         var titleIsFallback = false;
         if (string.IsNullOrWhiteSpace(title))
         {
@@ -170,7 +180,16 @@ public static class EmitCommandHandler
             return null;
         }
 
-        var subtitle = FirstNonEmpty(options.GetValueOrDefault("subtitle"), session);
+        var toolSummary = AgentTaskKind.IsRunning(kind) ? BuildToolSummary(stdin) : null;
+        var subtitle = FirstNonEmpty(options.GetValueOrDefault("subtitle"), toolSummary, session);
+        if (AgentTaskKind.IsRunning(kind) && titleIsFallback && string.IsNullOrWhiteSpace(subtitle))
+        {
+            var hostName = FirstNonEmpty(windowHint, source);
+            if (!string.IsNullOrWhiteSpace(hostName))
+            {
+                subtitle = LocalizedDefault("Emit.BackgroundSession", hostName);
+            }
+        }
         var contextKey = FirstNonEmpty(
             options.GetValueOrDefault("context-key"),
             workspace,
@@ -218,7 +237,211 @@ public static class EmitCommandHandler
             ApplyTerminalContext(payload["RoutePayload"]!.AsObject(), terminal);
         }
 
+        if (hostHwnd is > 0)
+        {
+            payload["RoutePayload"]![AgentTaskEvent.HostHwndKey] =
+                hostHwnd.Value.ToString(CultureInfo.InvariantCulture);
+        }
+
+        var spoken = FirstNonEmpty(ExtractUserPrompt(stdin), options.GetValueOrDefault("title"));
+        var conversationTitle = BuildConversationTitle(spoken, ExtractUpstreamConversationTitle(stdin));
+        if (string.IsNullOrWhiteSpace(conversationTitle) && titleFromWindow)
+        {
+            conversationTitle = title;
+        }
+
+        if (!string.IsNullOrWhiteSpace(conversationTitle))
+        {
+            payload["RoutePayload"]![AgentTaskEvent.ConversationTitleKey] = conversationTitle;
+        }
+
+        if (!string.IsNullOrWhiteSpace(toolSummary))
+        {
+            payload["RoutePayload"]![AgentTaskEvent.ToolActionKey] = toolSummary;
+        }
+
         return payload;
+    }
+
+    /// <summary>剥掉编辑器窗口标题里的应用后缀，得到工程名。</summary>
+    internal static string? StripHostSuffix(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var text = raw.Trim();
+        string[] suffixes = [" - Cursor", " - Antigravity", " - Visual Studio Code"];
+        foreach (var suffix in suffixes)
+        {
+            if (text.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && text.Length > suffix.Length)
+            {
+                text = text[..^suffix.Length].Trim();
+                break;
+            }
+        }
+
+        if (text.Length == 0 || IsGenericConversationLabel(text))
+        {
+            return null;
+        }
+
+        return text;
+    }
+
+    private static string? TryHostWindowTitle(long hostHwnd, Func<long, string?>? readWindowTitle)
+    {
+        if (hostHwnd <= 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            var raw = readWindowTitle is null
+                ? HwndWindowActivator.TryReadWindowTitle(new IntPtr(hostHwnd))
+                : readWindowTitle(hostHwnd);
+            return StripHostSuffix(raw);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static string? BuildToolSummary(JsonNode? node)
+    {
+        if (node is not JsonObject root)
+        {
+            return null;
+        }
+
+        var tool = AsString(root["tool_name"]);
+        if (string.IsNullOrWhiteSpace(tool))
+        {
+            return null;
+        }
+
+        var hook = FirstNonEmpty(AsString(root["hook_event_name"]), AsString(root["hookEventName"]));
+        if (!string.IsNullOrWhiteSpace(hook)
+            && !hook.Equals("PreToolUse", StringComparison.OrdinalIgnoreCase)
+            && !hook.Equals("PostToolUse", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(ExtractUserPrompt(root)))
+        {
+            return null;
+        }
+
+        return LocalizedDefault("Emit.ToolSummary", tool.Trim());
+    }
+
+    /// <summary>
+    /// 可见宿主句柄：显式 hwnd、终端升级得到的句柄，或上下文里已经捕获的顶层窗口。
+    /// 最终路由是 workspace / app-window / hwnd 都写同一份，供二级穿透和跨通道合并使用。
+    /// </summary>
+    private static long? ResolveHostHwnd(
+        long? hwndRoute,
+        IntPtr? ancestorHwnd,
+        TerminalContextDetector.TerminalContext? terminal)
+    {
+        if (hwndRoute is > 0)
+        {
+            return hwndRoute;
+        }
+
+        if (ancestorHwnd is IntPtr ancestor && ancestor != IntPtr.Zero)
+        {
+            var value = ancestor.ToInt64();
+            if (value > 0)
+            {
+                return value;
+            }
+        }
+
+        if (terminal?.TerminalHwnd is IntPtr terminalHwnd && terminalHwnd != IntPtr.Zero)
+        {
+            var value = terminalHwnd.ToInt64();
+            if (value > 0)
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 对话标题指纹：优先用户提示词首行的前 30 个非空字符，否则用上游会话标题。
+    /// 通用兜底词（任务执行中 / 任务已完成等）不写入。
+    /// </summary>
+    internal static string? BuildConversationTitle(string? prompt, string? upstreamTitle)
+    {
+        return FingerprintLine(prompt) ?? FingerprintLine(upstreamTitle);
+    }
+
+    private static string? FingerprintLine(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var line = FirstContentLine(raw);
+        if (line.Length == 0 || IsGenericConversationLabel(line))
+        {
+            return null;
+        }
+
+        var sliced = TakeNonWhitespacePrefix(line, 30);
+        return sliced.Length == 0 || IsGenericConversationLabel(sliced) ? null : sliced;
+    }
+
+    private static string FirstContentLine(string raw)
+    {
+        var parts = raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        foreach (var part in parts)
+        {
+            var trimmed = part.Trim();
+            if (trimmed.Length > 0)
+            {
+                return trimmed;
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static string TakeNonWhitespacePrefix(string line, int nonWhitespaceLimit)
+    {
+        var count = 0;
+        var end = 0;
+        for (var i = 0; i < line.Length && count < nonWhitespaceLimit; i++)
+        {
+            if (!char.IsWhiteSpace(line[i]))
+            {
+                count++;
+            }
+
+            end = i + 1;
+        }
+
+        return line[..end].TrimEnd();
+    }
+
+    private static bool IsGenericConversationLabel(string text)
+    {
+        return text.Equals("任务执行中", StringComparison.Ordinal)
+            || text.Equals("任务已完成", StringComparison.Ordinal)
+            || text.Equals("Task Running", StringComparison.OrdinalIgnoreCase)
+            || text.Equals("Task completed", StringComparison.OrdinalIgnoreCase)
+            || text.Equals("等待确认", StringComparison.Ordinal)
+            || text.Equals("等待决定", StringComparison.Ordinal)
+            || text.Equals("需要确认", StringComparison.Ordinal)
+            || text.Equals("Action Required", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -253,11 +476,11 @@ public static class EmitCommandHandler
     }
 
     /// <summary>取一条不落盘的本地化默认标题。中文 / 英文跟随当前 UI 文化。</summary>
-    private static string LocalizedDefault(string key)
+    private static string LocalizedDefault(string key, params object?[] args)
     {
         var hint = CultureInfo.CurrentUICulture.Name;
         var localization = new LocalizationService("auto", persist: null, regionHint: () => hint);
-        return localization.Get(key);
+        return args.Length == 0 ? localization.Get(key) : localization.Format(key, args);
     }
 
     /// <summary>把终端上下文写入路由参数。缺失字段一律不写，避免污染路由层判定。</summary>
@@ -597,31 +820,40 @@ public static class EmitCommandHandler
             return null;
         }
 
-        if (root["workspace_roots"] is JsonArray roots)
+        return FirstNonEmpty(
+            NormalizePath(AsString(root["workspace"])),
+            FirstWorkspaceRoot(root),
+            NormalizePath(AsString(root["cwd"])),
+            NormalizePath(AsString(root["project_dir"])),
+            NormalizePath(AsString(root["projectPath"])));
+    }
+
+    private static string? FirstWorkspaceRoot(JsonObject root)
+    {
+        if (root["workspace_roots"] is not JsonArray roots)
         {
-            foreach (var entry in roots)
+            return null;
+        }
+
+        foreach (var entry in roots)
+        {
+            var value = entry switch
             {
-                var value = entry switch
-                {
-                    JsonValue scalar when scalar.TryGetValue<string>(out var text) => text,
-                    JsonObject obj => FirstNonEmpty(
-                        AsString(obj["path"]),
-                        AsString(obj["uri"]),
-                        AsString(obj["folder"]),
-                        AsString(obj["name"])),
-                    _ => null
-                };
-                if (!string.IsNullOrWhiteSpace(value))
-                {
-                    return NormalizePath(value!);
-                }
+                JsonValue scalar when scalar.TryGetValue<string>(out var text) => text,
+                JsonObject obj => FirstNonEmpty(
+                    AsString(obj["path"]),
+                    AsString(obj["uri"]),
+                    AsString(obj["folder"]),
+                    AsString(obj["name"])),
+                _ => null
+            };
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return NormalizePath(value);
             }
         }
 
-        return FirstNonEmpty(
-            NormalizePath(AsString(root["cwd"])),
-            NormalizePath(AsString(root["workspace"])),
-            NormalizePath(AsString(root["project_dir"])));
+        return null;
     }
 
     public static string? ExtractContextKey(JsonNode? node)
@@ -644,6 +876,40 @@ public static class EmitCommandHandler
         return ExtractContextKey(node);
     }
 
+    /// <summary>只取用户自己写下的提示词，不含助手回复。</summary>
+    private static string? ExtractUserPrompt(JsonNode? node)
+    {
+        if (node is not JsonObject root)
+        {
+            return null;
+        }
+
+        return FirstNonEmpty(
+            AsString(root["prompt"]),
+            AsString(root["message"]),
+            AsString(root["query"]),
+            AsString(root["text"]),
+            AsString(root["user_prompt"]),
+            AsString(root["userPrompt"]));
+    }
+
+    /// <summary>上游显式传入的会话标题。通用兜底词由 <see cref="BuildConversationTitle"/> 排除。</summary>
+    private static string? ExtractUpstreamConversationTitle(JsonNode? node)
+    {
+        if (node is not JsonObject root)
+        {
+            return null;
+        }
+
+        return FirstNonEmpty(
+            AsString(root["conversation_title"]),
+            AsString(root["conversationTitle"]),
+            AsString(root["session_title"]),
+            AsString(root["sessionTitle"]),
+            AsString(root["chat_title"]),
+            AsString(root["chatTitle"]));
+    }
+
     /// <summary>用户提示词。工作区目录名不算提示词，避免把静默钩子误判成真实任务。</summary>
     private static string? ExtractPrompt(JsonNode? node)
     {
@@ -654,9 +920,11 @@ public static class EmitCommandHandler
 
         return FirstNonEmpty(
             AsString(root["prompt"]),
+            AsString(root["message"]),
+            AsString(root["query"]),
+            AsString(root["text"]),
             AsString(root["user_prompt"]),
             AsString(root["userPrompt"]),
-            AsString(root["message"]),
             AsString(root["last-assistant-message"]),
             AsString(root["last_assistant_message"]));
     }
@@ -679,10 +947,12 @@ public static class EmitCommandHandler
         if (node is JsonObject root)
         {
             var message = FirstNonEmpty(
-                AsString(root["last-assistant-message"]),
-                AsString(root["last_assistant_message"]),
+                AsString(root["prompt"]),
                 AsString(root["message"]),
-                AsString(root["prompt"]));
+                AsString(root["query"]),
+                AsString(root["text"]),
+                AsString(root["last-assistant-message"]),
+                AsString(root["last_assistant_message"]));
             if (!string.IsNullOrWhiteSpace(message))
             {
                 return Shorten(message!, 80);

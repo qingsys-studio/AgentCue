@@ -57,6 +57,8 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["State.ActionRequired"] = "等待确认",
             ["Emit.RunningTitle"] = "任务执行中",
             ["Emit.CompletedTitle"] = "任务已完成",
+            ["Emit.ToolSummary"] = "工具调用: {0}",
+            ["Emit.BackgroundSession"] = "{0} · 后台会话",
 
             // ---- 托盘菜单 ----
             ["Tray.Tooltip"] = "AgentCue",
@@ -206,6 +208,8 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["State.ActionRequired"] = "Action Required",
             ["Emit.RunningTitle"] = "Task Running",
             ["Emit.CompletedTitle"] = "Task completed",
+            ["Emit.ToolSummary"] = "Tool: {0}",
+            ["Emit.BackgroundSession"] = "{0} · Background session",
 
             // ---- Tray ----
             ["Tray.Tooltip"] = "AgentCue",

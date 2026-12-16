@@ -177,6 +177,23 @@ public class ToastKindClassificationTests
         Assert.Equal(AgentTaskKind.ActionRequired, result.Toast!.Kind);
     }
 
+    [Theory]
+    [InlineData("Allow")]
+    [InlineData("Please Approve the command")]
+    [InlineData("approval needed")]
+    [InlineData("permission required")]
+    [InlineData("confirm this action")]
+    [InlineData("Consent required")]
+    [InlineData("授权")]
+    [InlineData("批准")]
+    [InlineData("确认")]
+    [InlineData("等待决定")]
+    [InlineData("需要确认")]
+    public void ApprovalKeywords_AreActionRequired(string phrase)
+    {
+        Assert.Equal(AgentTaskKind.ActionRequired, ToastPayloadParser.ClassifyKind(phrase, null));
+    }
+
     [Fact]
     public void RealWorldCursorNeedsInputTitle_IsActionRequired()
     {

@@ -96,6 +96,18 @@ public sealed class HwndWindowActivator : ITargetActivator
         return true;
     }
 
+    /// <summary>读取宿主顶层窗口标题，供运行中卡片在缺少工程名时回填。</summary>
+    public static string TryReadWindowTitle(IntPtr hwnd)
+    {
+        return Win32Native.TryReadWindowText(hwnd);
+    }
+
+    /// <summary>当前前台顶层窗口。一级激活成功后，没有载荷句柄时用它做二级穿透的起点。</summary>
+    public static IntPtr TryGetForegroundWindow()
+    {
+        return Win32Native.TryGetForegroundWindow();
+    }
+
     private static IReadOnlyList<DesktopWindow> EnumerateRealWindows()
     {
         return Win32Native.GetVisibleTopLevelWindows()

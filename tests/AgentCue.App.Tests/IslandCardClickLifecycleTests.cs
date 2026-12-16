@@ -60,6 +60,15 @@ public class IslandCardClickLifecycleTests
         Assert.Contains(harness.Engine.GetSnapshot(), item => item.EventId == "card-1");
     }
 
+    [Fact]
+    public async Task ClickActionRequired_WhenActivationFails_KeepsCard()
+    {
+        var harness = await ClickAsync(AgentTaskKind.ActionRequired, activateSucceeds: false);
+
+        Assert.Contains(harness.Engine.GetSnapshot(), item => item.EventId == "card-1");
+        Assert.Contains(harness.ViewModel.Tasks, item => item.EventId == "card-1");
+    }
+
     private static async Task<Harness> ClickAsync(string kind, bool activateSucceeds)
     {
         var engine = new TaskQueueEngine(new MemoryStore(), TimeSpan.FromHours(1));

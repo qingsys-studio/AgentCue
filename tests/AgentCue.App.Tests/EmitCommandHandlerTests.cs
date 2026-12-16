@@ -237,6 +237,99 @@ public class EmitCommandHandlerTests
     }
 
     [Fact]
+    public void ConversationTitle_UsesPromptPrefix_AndKeepsHostHwndOnAnyRoute()
+    {
+        const string prompt = "帮我把登录页的错误提示改成中文并且补上单元测试覆盖边界情况并核对截图";
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "cursor", "--route", "workspace", "--window-hint", "Cursor"],
+            "{\"prompt\":\"" + prompt + "\",\"conversation_title\":\"任务执行中\"}",
+            null,
+            new IntPtr(4242));
+
+        Assert.NotNull(payload);
+        Assert.Equal("workspace", payload!["RouteType"]!.GetValue<string>());
+        var route = payload["RoutePayload"]!;
+        Assert.Equal("4242", route["hostHwnd"]!.GetValue<string>());
+        var fingerprint = route["conversationTitle"]!.GetValue<string>();
+        Assert.Equal(EmitCommandHandler.BuildConversationTitle(prompt, "任务执行中"), fingerprint);
+        Assert.True(fingerprint.Length < prompt.Length);
+        Assert.StartsWith("帮我把登录页", fingerprint);
+    }
+
+    [Fact]
+    public void WorkspaceRoots_AndToolName_FillTitleAndActionSubtitle()
+    {
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "cursor", "--route", "workspace", "--window-hint", "Cursor", "--kind", "running"],
+            """
+            {
+              "hook_event_name": "PreToolUse",
+              "tool_name": "Read",
+              "workspace_roots": ["E:\\work\\026-AgentCue", "E:\\work\\other"]
+            }
+            """);
+
+        Assert.NotNull(payload);
+        Assert.Equal("026-AgentCue", payload!["Title"]!.GetValue<string>());
+        Assert.Equal(@"E:\work\026-AgentCue", payload["RoutePayload"]!["workspacePath"]!.GetValue<string>());
+        var subtitle = payload["Subtitle"]!.GetValue<string>();
+        Assert.Contains("Read", subtitle);
+        Assert.True(subtitle.Contains("工具调用", StringComparison.Ordinal)
+            || subtitle.Contains("Tool:", StringComparison.Ordinal));
+        Assert.Equal(subtitle, payload["RoutePayload"]!["toolAction"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ProjectPath_IsAcceptedWhenOtherWorkspaceFieldsAreAbsent()
+    {
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "cursor", "--route", "workspace", "--kind", "running"],
+            """{ "projectPath": "E:\\work\\FromProject", "query": "把按钮对齐" }""");
+
+        Assert.Equal(@"E:\work\FromProject", payload!["RoutePayload"]!["workspacePath"]!.GetValue<string>());
+        Assert.Equal("把按钮对齐", payload["Title"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void HostWindowTitle_StripsEditorSuffix_AndBecomesRealTitle()
+    {
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "cursor", "--route", "workspace", "--window-hint", "Cursor", "--kind", "running"],
+            """{ "conversation_id": "sess-window" }""",
+            null,
+            new IntPtr(88001),
+            _ => "026-AgentCue - Cursor");
+
+        Assert.NotNull(payload);
+        Assert.Equal("026-AgentCue", payload!["Title"]!.GetValue<string>());
+        Assert.Equal("026-AgentCue", payload["RoutePayload"]!["conversationTitle"]!.GetValue<string>());
+        Assert.Equal("88001", payload["RoutePayload"]!["hostHwnd"]!.GetValue<string>());
+        Assert.False(payload["RoutePayload"]!.AsObject().ContainsKey("titleFallback"));
+    }
+
+    [Fact]
+    public void RunningWithoutAnyName_UsesHostContextSubtitle()
+    {
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--route", "terminal", "--window-hint", "WindowsTerminal", "--kind", "running"],
+            null);
+
+        var subtitle = payload!["Subtitle"]!.GetValue<string>();
+        Assert.Contains("WindowsTerminal", subtitle);
+        Assert.True(subtitle.Contains("后台会话", StringComparison.Ordinal)
+            || subtitle.Contains("Background session", StringComparison.Ordinal));
+        Assert.DoesNotContain("任务正在后台执行", subtitle);
+    }
+
+    [Fact]
+    public void ConversationTitle_SkipsGenericLabels()
+    {
+        Assert.Equal("会话甲", EmitCommandHandler.BuildConversationTitle("任务执行中", "会话甲"));
+        Assert.Null(EmitCommandHandler.BuildConversationTitle("任务已完成", "Task completed"));
+        Assert.Null(EmitCommandHandler.BuildConversationTitle(null, "等待决定"));
+    }
+
+    [Fact]
     public void ExplicitHwnd_BecomesHwndRoute_WithoutRequiringAncestorWalk()
     {
         var payload = EmitCommandHandler.BuildPayload(

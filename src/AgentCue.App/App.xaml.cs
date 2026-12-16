@@ -26,6 +26,7 @@ public partial class App : Application
     private TrialService? _trial;
     private TrialExpiredWindow? _expiredWindow;
     private FeedbackClient? _feedback;
+    private ForegroundWindowMonitor? _foreground;
     private CancellationTokenSource? _lifetime;
     private int _crashPromptOpen;
     private bool _exitRequested;
@@ -98,6 +99,13 @@ public partial class App : Application
 
         _feedback?.Dispose();
         _feedback = null;
+        if (_foreground is not null)
+        {
+            _foreground.ForegroundDwelled -= OnForegroundDwelled;
+            _foreground.Dispose();
+            _foreground = null;
+        }
+
         _viewModel?.Dispose();
         _viewModel = null;
         _tray?.Dispose();
@@ -113,6 +121,16 @@ public partial class App : Application
 
         SingleInstanceManager.Release();
         base.OnExit(e);
+    }
+
+    private void OnForegroundDwelled(object? sender, ForegroundDwellEventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        _ = _viewModel.OnForegroundDwelledAsync(e.Hwnd);
     }
 
     private static string? SafeReadStdin()
@@ -161,7 +179,16 @@ public partial class App : Application
                     tabSwitcher: new BrowserTabUiaSwitcher(diagnosticsEnabled: rules.EnableDiagnosticsLog)),
                 new TerminalWindowActivator()
             ]);
-            var viewModel = new IslandViewModel(engine, Dispatcher, router, localization: localization);
+            var sessions = new SessionNavigator(UiaSessionTree.Read);
+            var viewModel = new IslandViewModel(
+                engine,
+                Dispatcher,
+                router,
+                localization: localization,
+                sessionNavigator: sessions);
+            _foreground = new ForegroundWindowMonitor();
+            _foreground.ForegroundDwelled += OnForegroundDwelled;
+            _foreground.Start();
             await engine.InitializeAsync().ConfigureAwait(true);
             viewModel.Sync(engine.GetSnapshot());
 

@@ -147,7 +147,7 @@ public class ActionRequiredAnchorTests
     {
         var engine = new TaskQueueEngine(new InMemoryQueueStore(), TimeSpan.FromSeconds(3));
         await engine.EnqueueEventAsync(Toast("toast-a", "toast:101", T0));
-        await engine.EnqueueEventAsync(Toast("toast-b", "toast:202", T0.AddSeconds(1)));
+        await engine.EnqueueEventAsync(Toast("toast-b", "toast:202", T0.AddSeconds(1), "Pick a different folder"));
         await engine.EnqueueEventAsync(HttpCompleted("http-card", T0.AddSeconds(5)));
 
         var items = engine.GetSnapshot();
@@ -186,7 +186,7 @@ public class ActionRequiredAnchorTests
         Assert.Equal("011-video-editing-workflow", only.Title);
     }
 
-    private static AgentTaskEvent Toast(string eventId, string contextKey, DateTimeOffset timestamp)
+    private static AgentTaskEvent Toast(string eventId, string contextKey, DateTimeOffset timestamp, string title = "Requesting your permission")
     {
         return EventFactory.Create(
             eventId,
@@ -194,7 +194,7 @@ public class ActionRequiredAnchorTests
             contextKey,
             AgentTaskState.Completed,
             timestamp,
-            "Requesting your permission",
+            title,
             subtitle: "electron.app.Antigravity",
             routeType: "app-window",
             routePayload: new Dictionary<string, string>(),

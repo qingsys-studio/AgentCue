@@ -239,6 +239,27 @@ public sealed class TaskQueueEngine
             return;
         }
 
+        // 同源同窗口的权限 toast 只留一张。ContextKey 换成最新 toast id，撤回探测才能跟上。
+        if (evt.IsActionRequired && IsToastContext(evt))
+        {
+            var duplicate = FindDuplicateToast(evt);
+            if (duplicate >= 0)
+            {
+                if (evt.Timestamp >= _items[duplicate].Timestamp)
+                {
+                    var existing = _items[duplicate];
+                    _items[duplicate] = existing with
+                    {
+                        ContextKey = evt.ContextKey,
+                        Subtitle = string.IsNullOrWhiteSpace(evt.Subtitle) ? existing.Subtitle : evt.Subtitle,
+                        Timestamp = evt.Timestamp
+                    };
+                }
+
+                return;
+            }
+        }
+
         // 同一会话（ContextKey + 非空 Subtitle）跨来源、跨状态只留一张卡。
         // running 的工具心跳不走这里：副标题每一步都在变。
         var sameTask = FindSameTaskIndex(evt);
@@ -247,8 +268,19 @@ public sealed class TaskQueueEngine
             if (evt.Timestamp >= _items[sameTask].Timestamp)
             {
                 ReplaceMerged(sameTask, evt);
+                if (!evt.IsActionRequired)
+                {
+                    RemoveMatchedActionRequired(evt);
+                }
             }
 
+            return;
+        }
+
+        // 已经有同任务 running 时先更新它。running / completed 顺带清掉同锚点的等待确认。
+        // 待确认事件仍把这张 running 原地翻成等待确认。
+        if (TryAcceptExistingRunning(evt))
+        {
             return;
         }
 
@@ -275,25 +307,9 @@ public sealed class TaskQueueEngine
             }
         }
 
-        // running 不比较副标题。同来源 + 同 ContextKey 命中后，再按同窗口补一层。
+        // running 不比较副标题。同来源 + 同 ContextKey 的命中已经在前面处理。
         if (evt.IsRunning)
         {
-            var runningIndex = FindLatestRunningIndex(evt);
-            if (runningIndex < 0)
-            {
-                runningIndex = FindSameWindowRunningIndex(evt);
-            }
-
-            if (runningIndex >= 0)
-            {
-                if (evt.Timestamp >= _items[runningIndex].Timestamp)
-                {
-                    ReplaceMerged(runningIndex, evt);
-                }
-
-                return;
-            }
-
             // 工具心跳没有工作区，又对不上现有窗口时，不另起一张无工程名的卡片。
             if (IsUnanchoredToolHeartbeat(evt))
             {
@@ -301,15 +317,6 @@ public sealed class TaskQueueEngine
             }
 
             _items.Add(evt);
-            return;
-        }
-
-        // 进行中的卡片收到完成或待确认时原地翻转，不受防抖窗口限制。
-        // 翻转后清掉同来源、同 ContextKey 上残留的旧 running。
-        var activeIndex = FindLatestRunningIndex(evt);
-        if (activeIndex >= 0)
-        {
-            ReplaceMerged(activeIndex, evt);
             return;
         }
 
@@ -704,6 +711,97 @@ public sealed class TaskQueueEngine
                 Timestamp = evt.Timestamp
             };
             return;
+        }
+    }
+
+    /// <summary>
+    /// 同源 toast 等待确认：同一扇窗口，或都没有句柄且标题相同，就地刷新，不追加。
+    /// </summary>
+    private int FindDuplicateToast(AgentTaskEvent evt)
+    {
+        var host = ReadPayload(evt, AgentTaskEvent.HostHwndKey);
+        var index = -1;
+        var best = DateTimeOffset.MinValue;
+        for (var i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            if (!item.IsActionRequired || !SameSource(item, evt) || !IsToastContext(item))
+            {
+                continue;
+            }
+
+            var itemHost = ReadPayload(item, AgentTaskEvent.HostHwndKey);
+            var sameHost = host is not null && itemHost is not null
+                && string.Equals(host, itemHost, StringComparison.Ordinal);
+            var bothHostless = host is null && itemHost is null
+                && string.Equals((item.Title ?? string.Empty).Trim(), (evt.Title ?? string.Empty).Trim(), StringComparison.Ordinal);
+            if (!sameHost && !bothHostless)
+            {
+                continue;
+            }
+
+            if (index < 0 || item.Timestamp >= best)
+            {
+                best = item.Timestamp;
+                index = i;
+            }
+        }
+
+        return index;
+    }
+
+    /// <summary>
+    /// 新的 running / completed 命中已有 running 时更新它，并清掉同锚点的等待确认。
+    /// </summary>
+    private bool TryAcceptExistingRunning(AgentTaskEvent evt)
+    {
+        var runningIndex = FindLatestRunningIndex(evt);
+        if (runningIndex < 0 && evt.IsRunning)
+        {
+            runningIndex = FindSameWindowRunningIndex(evt);
+        }
+
+        if (runningIndex < 0)
+        {
+            return false;
+        }
+
+        if (evt.Timestamp >= _items[runningIndex].Timestamp)
+        {
+            ReplaceMerged(runningIndex, evt);
+            if (!evt.IsActionRequired)
+            {
+                RemoveMatchedActionRequired(evt);
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// 同来源的等待确认，在同窗口、同工作区，或更早的 toast 上，不能和执行中/已完成并存。
+    /// </summary>
+    private void RemoveMatchedActionRequired(AgentTaskEvent evt)
+    {
+        var host = ReadPayload(evt, AgentTaskEvent.HostHwndKey);
+        for (var i = _items.Count - 1; i >= 0; i--)
+        {
+            var item = _items[i];
+            if (!item.IsActionRequired || !SameSource(item, evt))
+            {
+                continue;
+            }
+
+            var itemHost = ReadPayload(item, AgentTaskEvent.HostHwndKey);
+            var sameHost = host is not null && itemHost is not null
+                && string.Equals(host, itemHost, StringComparison.Ordinal);
+            var earlierToast = IsToastContext(item) && item.Timestamp < evt.Timestamp;
+            if (!sameHost && !SameWorkspace(item, evt) && !earlierToast)
+            {
+                continue;
+            }
+
+            _items.RemoveAt(i);
         }
     }
 

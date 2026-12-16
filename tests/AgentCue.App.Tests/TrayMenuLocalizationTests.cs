@@ -40,7 +40,8 @@ public class TrayMenuLocalizationTests
         "Tray.Language",
         "Tray.LanguageAuto",
         "Tray.LanguageChinese",
-        "Tray.LanguageEnglish"
+        "Tray.LanguageEnglish",
+        "Tray.Copyright"
     ];
 
     [Fact]
@@ -56,6 +57,9 @@ public class TrayMenuLocalizationTests
             Assert.NotEqual(key, zh.Get(key));
             Assert.NotEqual(key, en.Get(key));
         }
+
+        Assert.Equal("© 2026 QingSys", zh.Get("Tray.Copyright"));
+        Assert.Equal("© 2026 QingSys", en.Get("Tray.Copyright"));
     }
 
     [Fact]

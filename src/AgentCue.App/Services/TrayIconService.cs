@@ -169,6 +169,12 @@ internal sealed class TrayIconService : IDisposable
         menu.Items.Add(languageMenu);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(CreateMenuItem(MenuKeys.Exit, (_, _) => _exit()));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(new ToolStripMenuItem
+        {
+            Tag = MenuKeys.Copyright,
+            Enabled = false
+        });
         return menu;
     }
 
@@ -267,6 +273,7 @@ internal sealed class TrayIconService : IDisposable
             MenuKeys.OpenDiagnostics => _l10n.Get("Tray.OpenDiagnostics"),
             MenuKeys.Feedback => _l10n.Get("Tray.Feedback"),
             MenuKeys.Exit => _l10n.Get("Tray.Exit"),
+            MenuKeys.Copyright => _l10n.Get("Tray.Copyright"),
             MenuKeys.Update => _l10n.Format("Tray.UpdateAvailable", string.IsNullOrWhiteSpace(_updateVersion) ? "…" : _updateVersion),
             MenuKeys.Trial => _trialStatus == TrialStatus.Expired
                 ? _l10n.Get("Tray.TrialExpired")
@@ -292,6 +299,7 @@ internal sealed class TrayIconService : IDisposable
         public const string Feedback = "menu.feedback";
         public const string Update = "menu.update";
         public const string Trial = "menu.trial";
+        public const string Copyright = "menu.copyright";
     }
 
     private bool IsTrialExpired()

@@ -26,7 +26,7 @@
 #ifndef VersionInfoVersion
   #define VersionInfoVersion "0.0.7.0"
 #endif
-#define AppPublisher "AgentCue"
+#define AppPublisher "QingSys"
 #define AppExeName "AgentCue.App.exe"
 #define AppId "{{8E4B2B5A-6C3D-4F1E-9A72-5D0C3E7B91A4}"
 
@@ -36,8 +36,12 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
+AppPublisherURL=https://qingsys.com
+AppSupportURL=https://qingsys.com
+AppUpdatesURL=https://qingsys.com
 VersionInfoVersion={#VersionInfoVersion}
-VersionInfoCompany={#AppPublisher}
+VersionInfoCompany=QingSys
+VersionInfoCopyright=Copyright © 2026 QingSys. All rights reserved.
 VersionInfoDescription={#AppName} 安装程序
 VersionInfoProductName={#AppName}
 VersionInfoProductVersion={#VersionInfoVersion}
@@ -104,6 +108,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; 排除 portable.flag：安装版必须使用 %LOCALAPPDATA%\AgentCue 作为数据根目录。
 ; 排除调试符号：绝不随分发包外泄。
 Source: "..\dist-installer\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "portable.flag,*.pdb"
+Source: "..\COPYRIGHT.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; 显式指定 IconFilename：快捷方式直接读 exe 内嵌图标，

@@ -1,0 +1,8 @@
+AgentCue
+Copyright © 2026 QingSys. All rights reserved.
+
+AgentCue 的版权归 QingSys 所有。
+https://qingsys.com
+
+保留所有权利。未经 QingSys 书面许可，不得复制、修改或分发本软件。
+All rights reserved.

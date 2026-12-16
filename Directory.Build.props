@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <Company>QingSys</Company>
+    <Authors>QingSys</Authors>
+    <Product>AgentCue</Product>
+    <Copyright>Copyright &#xA9; 2026 QingSys. All rights reserved.</Copyright>
+  </PropertyGroup>
+
+  <!-- Release 发布产物不带 PDB，避免把本机源码路径打进安装包。Debug 仍走 SDK 默认符号。 -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+</Project>

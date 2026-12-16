@@ -268,7 +268,7 @@ public partial class MainWindow : Window
         var height = ActualHeight;
         if (double.IsNaN(width) || width <= 1)
         {
-            width = 440;
+            width = 340;
         }
 
         if (double.IsNaN(height) || height <= 1)

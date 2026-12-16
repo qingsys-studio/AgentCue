@@ -84,6 +84,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Tray.LanguageAuto"] = "跟随系统",
             ["Tray.LanguageChinese"] = "简体中文",
             ["Tray.LanguageEnglish"] = "English",
+            ["Tray.Copyright"] = "© 2026 QingSys",
 
             ["Feedback.WindowTitle"] = "意见反馈",
             ["Feedback.Category"] = "分类",
@@ -239,6 +240,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Tray.LanguageAuto"] = "Match Windows",
             ["Tray.LanguageChinese"] = "简体中文",
             ["Tray.LanguageEnglish"] = "English",
+            ["Tray.Copyright"] = "© 2026 QingSys",
 
             ["Feedback.WindowTitle"] = "Send Feedback",
             ["Feedback.Category"] = "Category",

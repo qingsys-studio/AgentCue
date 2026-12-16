@@ -61,6 +61,25 @@ public class FeedbackClientTests
         Assert.Equal("http-500", failed.Reason);
     }
 
+    [Fact]
+    public void BuildSanitizedText_RedactsSecretsInDiagnosticSummary()
+    {
+        const string secretUrl = "https://dummy_user:dummy_pass@api.example.com/hook?token=abc123xyz&tab=main";
+        var text = FeedbackClient.BuildSanitizedText(new FeedbackPayload
+        {
+            AppVersion = "0.0.1",
+            OsVersion = "Windows",
+            Category = "bug",
+            Content = "see " + secretUrl,
+            DiagnosticSummary = secretUrl
+        });
+
+        Assert.Contains("tab=main", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("dummy_user", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("dummy_pass", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("abc123xyz", text, StringComparison.Ordinal);
+    }
+
     private sealed class StubHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _respond;

@@ -5,6 +5,46 @@ namespace AgentCue.Collectors.Tests;
 
 public class AgentHookIntegratorTests
 {
+    [Theory]
+    [InlineData("\"AgentCue.App.exe\" --emit --source cursor", true)]
+    [InlineData("notify-agentcue.ps1", true)]
+    [InlineData("custom-tool --emit --source notes", false)]
+    [InlineData("echo --emit", false)]
+    [InlineData("AgentCue.App.exe", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void IsAgentCueCommand_RequiresMarkerAndEmit(string? command, bool expected)
+    {
+        Assert.Equal(expected, AgentHookIntegrator.IsAgentCueCommand(command));
+    }
+
+    [Fact]
+    public void RemoveAll_KeepsUserCommandThatOnlyHasEmit()
+    {
+        using var temp = new TempDir();
+        var cursor = Path.Combine(temp.Path, ".cursor");
+        Directory.CreateDirectory(cursor);
+        var hooks = Path.Combine(cursor, "hooks.json");
+        File.WriteAllText(hooks, """
+            {
+              "version": 1,
+              "hooks": {
+                "stop": [
+                  { "command": "\"AgentCue.App.exe\" --emit --source cursor --route workspace" },
+                  { "command": "custom-tool --emit --source notes" }
+                ]
+              }
+            }
+            """);
+
+        var results = new AgentHookIntegrator(Path.Combine(temp.Path, "AgentCue.App.exe"), temp.Path, _ => { }).RemoveAll();
+
+        Assert.Contains("cursor:removed", results);
+        var text = File.ReadAllText(hooks);
+        Assert.Contains("custom-tool --emit --source notes", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("AgentCue.App.exe", text, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void CursorHook_MigratesLegacyScriptToEmit()
     {

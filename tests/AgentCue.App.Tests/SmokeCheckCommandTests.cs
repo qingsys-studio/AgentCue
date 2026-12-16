@@ -1,7 +1,9 @@
 using System.IO;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using AgentCue.App.Services;
+using AgentCue.Core.Config;
 
 namespace AgentCue.App.Tests;
 
@@ -77,6 +79,16 @@ public class SmokeCheckCommandTests
         Assert.Equal("Send Feedback", english.Get("Tray.Feedback"));
         Assert.Equal("试用已到期", chinese.Get("Tray.TrialExpired"));
         Assert.Equal("Trial Expired", english.Get("Tray.TrialExpired"));
+    }
+
+    [Fact]
+    public void CheckJson_WindowPlacementRoundtrip_AndTitleFallbackStayInPayload()
+    {
+        var errors = new List<string>();
+        var defaults = JsonSerializer.Serialize(new RulesConfig { WindowLeft = null, WindowTop = null });
+        SmokeCheckCommand.CheckWindowPlacementRoundtrip(defaults, errors);
+        SmokeCheckCommand.CheckTitleFallbackMarker(errors);
+        Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors));
     }
 
     private static string Read(string fileName)

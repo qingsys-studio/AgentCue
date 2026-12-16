@@ -161,6 +161,15 @@ public static class EmitCommandHandler
         }
 
         var session = ExtractSession(stdin);
+        var prompt = FirstNonEmpty(options.GetValueOrDefault("title"), ExtractPrompt(stdin));
+        if (IsCursorSilentRunning(source, kind, prompt, workspace, session))
+        {
+            // 调试输出即可。不能写 diagnostics.log：单元测试会走到这条分支，
+            // 而诊断日志默认落在真实 LocalAppData，测试必须零污染。
+            Debug.WriteLine("[AgentCue] 忽略 Cursor 静默 running 钩子：prompt、workspace、session 均为空");
+            return null;
+        }
+
         var subtitle = FirstNonEmpty(options.GetValueOrDefault("subtitle"), session);
         var contextKey = FirstNonEmpty(
             options.GetValueOrDefault("context-key"),
@@ -457,11 +466,20 @@ public static class EmitCommandHandler
         return map;
     }
 
-    private static IntPtr TryReadMainWindow(int processId)
+    internal static IntPtr TryReadMainWindow(int processId)
     {
         try
         {
             using var process = Process.GetProcessById(processId);
+            try
+            {
+                // 句柄缓存可能仍是 0。进程已退出时 Refresh 会抛，吞掉后仍尝试读一次。
+                process.Refresh();
+            }
+            catch (Exception)
+            {
+            }
+
             return process.MainWindowHandle;
         }
         catch (Exception)
@@ -624,6 +642,36 @@ public static class EmitCommandHandler
     public static string? ExtractSession(JsonNode? node)
     {
         return ExtractContextKey(node);
+    }
+
+    /// <summary>用户提示词。工作区目录名不算提示词，避免把静默钩子误判成真实任务。</summary>
+    private static string? ExtractPrompt(JsonNode? node)
+    {
+        if (node is not JsonObject root)
+        {
+            return null;
+        }
+
+        return FirstNonEmpty(
+            AsString(root["prompt"]),
+            AsString(root["user_prompt"]),
+            AsString(root["userPrompt"]),
+            AsString(root["message"]),
+            AsString(root["last-assistant-message"]),
+            AsString(root["last_assistant_message"]));
+    }
+
+    /// <summary>
+    /// Cursor 在自动生成对话标题等内部请求上也会打一条 running。
+    /// 没有提示词、工作区和会话编号时无法对应任何用户任务，直接丢弃。
+    /// </summary>
+    private static bool IsCursorSilentRunning(string source, string kind, string? prompt, string? workspace, string? sessionId)
+    {
+        return source.Equals("cursor", StringComparison.OrdinalIgnoreCase)
+            && AgentTaskKind.IsRunning(kind)
+            && string.IsNullOrWhiteSpace(prompt)
+            && string.IsNullOrWhiteSpace(workspace)
+            && string.IsNullOrWhiteSpace(sessionId);
     }
 
     public static string? ExtractTitle(JsonNode? node, string? workspace)

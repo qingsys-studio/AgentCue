@@ -42,4 +42,39 @@ public class CrashReportServiceTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void TryWrite_StripsUrlUserInfoAndQueryToken()
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, "crash-url-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            const string secretUrl = "https://dummy_user:dummy_pass@api.example.com/hook?token=abc123xyz&tab=main";
+            var report = CrashReportService.TryWrite(
+                new InvalidOperationException(secretUrl),
+                root,
+                new DateTimeOffset(2026, 12, 14, 8, 56, 38, TimeSpan.Zero),
+                version: "0.0.1",
+                osVersion: "Windows");
+
+            Assert.NotNull(report);
+            Assert.Contains("tab=main", report, StringComparison.Ordinal);
+            Assert.Contains("token=<REDACTED>", report, StringComparison.Ordinal);
+            Assert.DoesNotContain("dummy_user", report, StringComparison.Ordinal);
+            Assert.DoesNotContain("dummy_pass", report, StringComparison.Ordinal);
+            Assert.DoesNotContain("abc123xyz", report, StringComparison.Ordinal);
+
+            var stored = File.ReadAllText(Directory.GetFiles(root).Single());
+            Assert.Equal(report, stored);
+            Assert.DoesNotContain("dummy_user", stored, StringComparison.Ordinal);
+            Assert.DoesNotContain("dummy_pass", stored, StringComparison.Ordinal);
+            Assert.DoesNotContain("abc123xyz", stored, StringComparison.Ordinal);
+            Assert.Contains("tab=main", stored, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

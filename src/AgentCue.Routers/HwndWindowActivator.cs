@@ -6,9 +6,29 @@ namespace AgentCue.Routers;
 /// <summary>
 /// 句柄路由。载荷键 <c>hwnd</c> 为十进制或 <c>0x</c> 十六进制。
 /// 激活与 <see cref="AppWindowActivator"/> 一样走 <see cref="Win32Native.TryRestoreAndForeground"/>。
+/// 句柄已销毁时按 <c>sourceId</c> 降级到工作区窗口或宿主主进程，而不是直接失败。
 /// </summary>
 public sealed class HwndWindowActivator : ITargetActivator
 {
+    private readonly Func<IntPtr, bool> _isWindow;
+    private readonly Func<IntPtr, bool> _activate;
+    private readonly Func<IReadOnlyList<DesktopWindow>> _enumerateWindows;
+
+    public HwndWindowActivator()
+        : this(null, null, null)
+    {
+    }
+
+    public HwndWindowActivator(
+        Func<IntPtr, bool>? isWindow,
+        Func<IntPtr, bool>? activate,
+        Func<IReadOnlyList<DesktopWindow>>? enumerateWindows)
+    {
+        _isWindow = isWindow ?? Win32Native.IsWindowAlive;
+        _activate = activate ?? Win32Native.TryRestoreAndForeground;
+        _enumerateWindows = enumerateWindows ?? EnumerateRealWindows;
+    }
+
     public bool CanHandle(string routeType)
     {
         return string.Equals(routeType, "hwnd", StringComparison.OrdinalIgnoreCase);
@@ -18,31 +38,68 @@ public sealed class HwndWindowActivator : ITargetActivator
     {
         ArgumentNullException.ThrowIfNull(payload);
         ct.ThrowIfCancellationRequested();
-        if (!payload.TryGetValue("hwnd", out var text) || !TryParseHwnd(text, out var hwnd))
+
+        // 句柄仍存活时只唤醒它。置前失败也不改走别的窗口，避免点错进程。
+        if (payload.TryGetValue("hwnd", out var text)
+            && TryParseHwnd(text, out var hwnd)
+            && _isWindow(hwnd))
+        {
+            return Task.FromResult(_activate(hwnd));
+        }
+
+        var fallback = WorkspaceWindowActivator.SelectFallbackWindow(_enumerateWindows(), payload);
+        if (fallback == IntPtr.Zero)
         {
             return Task.FromResult(false);
         }
 
-        return Task.FromResult(Win32Native.TryRestoreAndForeground(hwnd));
+        return Task.FromResult(_activate(fallback));
     }
 
-    private static bool TryParseHwnd(string text, out IntPtr hwnd)
+    /// <summary>句柄是否仍指向一个存在的窗口。</summary>
+    public static bool IsLiveWindow(IntPtr hwnd)
     {
-        var value = text.Trim();
-        if (value.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
-            && long.TryParse(value.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var hex))
-        {
-            hwnd = new IntPtr(hex);
-            return true;
-        }
+        return Win32Native.IsWindowAlive(hwnd);
+    }
 
-        if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
-        {
-            hwnd = new IntPtr(number);
-            return true;
-        }
-
+    /// <summary>
+    /// 解析十进制或 <c>0x</c> 十六进制句柄。小于等于 0 的值一律拒绝。
+    /// </summary>
+    public static bool TryParseHwnd(string? text, out IntPtr hwnd)
+    {
         hwnd = IntPtr.Zero;
-        return false;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        var value = text.Trim();
+        long number;
+        if (value.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!long.TryParse(value.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out number))
+            {
+                return false;
+            }
+        }
+        else if (!long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out number))
+        {
+            return false;
+        }
+
+        if (number <= 0)
+        {
+            return false;
+        }
+
+        hwnd = new IntPtr(number);
+        return true;
+    }
+
+    private static IReadOnlyList<DesktopWindow> EnumerateRealWindows()
+    {
+        return Win32Native.GetVisibleTopLevelWindows()
+            .Select(window => new DesktopWindow(window.Hwnd, window.Title, window.ProcessName, window.ProcessId))
+            .ToArray();
     }
 }

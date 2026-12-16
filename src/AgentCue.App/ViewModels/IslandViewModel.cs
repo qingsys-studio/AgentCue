@@ -349,7 +349,20 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
+        // 以点击当下的语义为准：执行中、等待确认只负责唤醒窗口，卡片继续留在队列。
+        // 只有已完成卡片在跳转尝试结束后出队。激活成功或失败都不改变这条规则。
+        var dismissAfterRoute = string.Equals(
+            task.NormalizedKind,
+            AgentTaskKind.Completed,
+            StringComparison.Ordinal);
+
         await _route(task).ConfigureAwait(true);
+        if (!dismissAfterRoute)
+        {
+            return;
+        }
+
+        await _engine.DismissAsync(task.EventId).ConfigureAwait(true);
     }
 
     public Task DismissTaskAsync(string eventId)
@@ -532,18 +545,36 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
 
     private async Task DefaultRouteAsync(AgentTaskEvent task)
     {
-        if (_router is not null && _router.CanRoute(task.RouteType))
+        if (_router is null || !_router.CanRoute(task.RouteType))
         {
-            var activated = await _router.ActivateAsync(task).ConfigureAwait(true);
-            if (!activated)
-            {
-                NotificationRaised?.Invoke(this, new IslandNotificationEventArgs(
-                    _l10n.Get("Balloon.AgentCue"),
-                    _l10n.Get("Island.TargetClosed")));
-            }
+            return;
         }
 
-        await _engine.DismissAsync(task.EventId).ConfigureAwait(true);
+        var activated = await _router.ActivateAsync(task).ConfigureAwait(true);
+        // 出队由 SelectTaskAsync 按卡片状态决定。这里失败时只在窗口确实不存在时轻提示，
+        // 不能把“没抢到前台”说成“已关闭”，更不能顺手删掉执行中卡片。
+        if (!activated && IsTargetWindowClosed(task))
+        {
+            NotificationRaised?.Invoke(this, new IslandNotificationEventArgs(
+                _l10n.Get("Balloon.AgentCue"),
+                _l10n.Get("Island.TargetClosed")));
+        }
+    }
+
+    /// <summary>
+    /// 载荷里的 hwnd 仍能通过 <c>IsWindow</c> 时，窗口还在，只是没被置前。
+    /// 没有可用句柄、或句柄已经销毁时，才视为目标窗口已关闭。
+    /// </summary>
+    private static bool IsTargetWindowClosed(AgentTaskEvent task)
+    {
+        if (task.RoutePayload is not null
+            && task.RoutePayload.TryGetValue("hwnd", out var text)
+            && HwndWindowActivator.TryParseHwnd(text, out var hwnd))
+        {
+            return !HwndWindowActivator.IsLiveWindow(hwnd);
+        }
+
+        return true;
     }
 
     private void OnQueueChanged(object? sender, QueueChangedEventArgs e)

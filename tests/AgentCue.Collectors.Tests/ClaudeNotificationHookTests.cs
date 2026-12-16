@@ -565,8 +565,7 @@ public class ClaudeNotificationHookTests
         var settings = CreateClaudeDir(temp);
         var exe = Path.Combine(temp.Path, "AgentCue.App.exe");
 
-        // 用户自己的钩子里出现 "--emit" 字样也会被 IsAgentCueCommand 命中（既有设计），
-        // 这里锁定的是：不相关命令必须原样保留。
+        // 不相关命令必须原样保留。仅含 --emit、不含 AgentCue 可执行特征的用户命令同样不能被清掉。
         File.WriteAllText(settings, """
             {
               "hooks": {

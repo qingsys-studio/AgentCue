@@ -187,6 +187,9 @@ public partial class MainWindow : Window
         if (!_allowExit)
         {
             e.Cancel = true;
+            // 隐藏期间计时器仍会到期，必须和真正退出一样停掉，避免不可见时触发展开。
+            _hoverExpandTimer.Stop();
+            _hoverCollapseTimer.Stop();
             Hide();
             StopPillAnimation();
             return;

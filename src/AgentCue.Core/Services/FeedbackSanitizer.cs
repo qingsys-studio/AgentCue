@@ -42,6 +42,7 @@ public static partial class FeedbackSanitizer
         text = BearerRegex().Replace(text, "Bearer " + SecretPlaceholder);
         text = HexSecretRegex().Replace(text, SecretPlaceholder);
         text = UrlCredentialRegex().Replace(text, "$1" + SecretPlaceholder + "@");
+        text = UrlQuerySecretRegex().Replace(text, "$1" + SecretPlaceholder);
         if (redactEmails)
         {
             text = EmailRegex().Replace(text, EmailPlaceholder);
@@ -90,6 +91,15 @@ public static partial class FeedbackSanitizer
 
     [GeneratedRegex(@"(?i)(https?://)[^/\s:@]+:[^/\s@]+@", RegexOptions.CultureInvariant)]
     private static partial Regex UrlCredentialRegex();
+
+    /// <summary>
+    /// 只替换查询串里的敏感参数值。<c>access_token</c> 等长名字写在 <c>token</c> / <c>key</c> 前面，
+    /// 避免被短名字截断。参数名本身保留。
+    /// </summary>
+    [GeneratedRegex(
+        @"(?i)([?&](?:access_token|refresh_token|api_key|apikey|password|passwd|signature|secret|token|auth|pwd|sig|key)=)[^&#\s""'<>)]*",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex UrlQuerySecretRegex();
 
     [GeneratedRegex(@"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", RegexOptions.CultureInvariant)]
     private static partial Regex EmailRegex();

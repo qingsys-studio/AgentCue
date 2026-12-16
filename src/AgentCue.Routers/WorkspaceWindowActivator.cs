@@ -190,6 +190,62 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
         return IntPtr.Zero;
     }
 
+    /// <summary>
+    /// hwnd 路由降级：先按工作区目录在可见窗口里择优，选不中再按来源唤醒宿主主进程。
+    /// Cursor 没有目录名时也会落到 Cursor 主窗口，而不是直接报失败。
+    /// </summary>
+    public static IntPtr SelectFallbackWindow(
+        IReadOnlyList<DesktopWindow> windows,
+        IReadOnlyDictionary<string, string> payload)
+    {
+        var selected = SelectWindow(windows, payload);
+        if (selected != IntPtr.Zero)
+        {
+            return selected;
+        }
+
+        return SelectHostMainWindow(windows, Read(payload, "sourceId") ?? Read(payload, "SourceId"));
+    }
+
+    /// <summary>
+    /// 按来源找宿主主窗口。已知编辑器锁定对应进程的第一个可见顶层窗口；
+    /// CLI 来源回退到最近的终端窗口。没有来源时返回 <see cref="IntPtr.Zero"/>。
+    /// </summary>
+    public static IntPtr SelectHostMainWindow(IReadOnlyList<DesktopWindow> windows, string? sourceId)
+    {
+        ArgumentNullException.ThrowIfNull(windows);
+        if (string.IsNullOrWhiteSpace(sourceId))
+        {
+            return IntPtr.Zero;
+        }
+
+        var source = sourceId.Trim();
+        if (EditorProcessBySource.TryGetValue(source, out var process))
+        {
+            foreach (var window in windows)
+            {
+                if (window.Hwnd == IntPtr.Zero || IsExplorer(window.ProcessName))
+                {
+                    continue;
+                }
+
+                if (window.ProcessName.Equals(process, StringComparison.OrdinalIgnoreCase))
+                {
+                    return window.Hwnd;
+                }
+            }
+
+            return IntPtr.Zero;
+        }
+
+        if (CliSources.Contains(source))
+        {
+            return SelectTerminalHost(windows, string.Empty);
+        }
+
+        return IntPtr.Zero;
+    }
+
     private static IReadOnlyList<DesktopWindow> EnumerateRealWindows()
     {
         return Win32Native.GetVisibleTopLevelWindows()

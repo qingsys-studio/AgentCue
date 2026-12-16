@@ -155,6 +155,22 @@ public class MainWindowXamlTests
         Assert.NotNull(typeof(BoolVisibilityConverter).GetConstructor(Type.EmptyTypes));
     }
 
+    [Fact]
+    public void OnClosing_HideBranchStopsHoverTimers()
+    {
+        var source = ReadCodeBehind();
+        var hide = System.Text.RegularExpressions.Regex.Match(
+            source,
+            @"if \(!_allowExit\)\s*\{(?<body>.*?)\r?\n\s*\}",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+
+        Assert.True(hide.Success);
+        var body = hide.Groups["body"].Value;
+        Assert.Contains("_hoverExpandTimer.Stop()", body, StringComparison.Ordinal);
+        Assert.Contains("_hoverCollapseTimer.Stop()", body, StringComparison.Ordinal);
+        Assert.Contains("Hide()", body, StringComparison.Ordinal);
+    }
+
     /// <summary>从测试输出目录向上找到源码树里的 MainWindow.xaml。</summary>
     private static string ReadXaml()
     {
@@ -171,5 +187,22 @@ public class MainWindowXamlTests
         }
 
         throw new FileNotFoundException("未找到 src/AgentCue.App/MainWindow.xaml");
+    }
+
+    private static string ReadCodeBehind()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            var candidate = Path.Combine(directory.FullName, "src", "AgentCue.App", "MainWindow.xaml.cs");
+            if (File.Exists(candidate))
+            {
+                return File.ReadAllText(candidate);
+            }
+
+            directory = directory.Parent;
+        }
+
+        throw new FileNotFoundException("未找到 src/AgentCue.App/MainWindow.xaml.cs");
     }
 }

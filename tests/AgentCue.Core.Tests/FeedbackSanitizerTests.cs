@@ -55,6 +55,41 @@ public class FeedbackSanitizerTests
     }
 
     [Fact]
+    public void Sanitize_RedactsSensitiveQueryValues_AndKeepsOtherParameters()
+    {
+        const string input = "https://api.example.com/v1/run?tab=logs&api_key=sk_test_123";
+
+        var sanitized = FeedbackSanitizer.Sanitize(input);
+
+        Assert.Equal("https://api.example.com/v1/run?tab=logs&api_key=<REDACTED>", sanitized);
+    }
+
+    [Fact]
+    public void Sanitize_RedactsUrlUserInfoAndTokenQueryTogether()
+    {
+        const string input = "https://dummy_user:dummy_pass@api.example.com/hook?token=abc123xyz&tab=main";
+
+        var sanitized = FeedbackSanitizer.Sanitize(input);
+
+        Assert.Equal("https://<REDACTED>@api.example.com/hook?token=<REDACTED>&tab=main", sanitized);
+        Assert.DoesNotContain("dummy_user", sanitized, StringComparison.Ordinal);
+        Assert.DoesNotContain("dummy_pass", sanitized, StringComparison.Ordinal);
+        Assert.DoesNotContain("abc123xyz", sanitized, StringComparison.Ordinal);
+        Assert.Contains("tab=main", sanitized, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sanitize_DoesNotRedactUnrelatedKeysThatShareASuffix()
+    {
+        var sanitized = FeedbackSanitizer.Sanitize("https://api.example.com/hook?tab=main&monkey=keep&KEY=sekrit");
+
+        Assert.Contains("tab=main", sanitized, StringComparison.Ordinal);
+        Assert.Contains("monkey=keep", sanitized, StringComparison.Ordinal);
+        Assert.Contains("KEY=<REDACTED>", sanitized, StringComparison.Ordinal);
+        Assert.DoesNotContain("sekrit", sanitized, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Sanitize_EmptyInput_ReturnsEmpty()
     {
         Assert.Equal(string.Empty, FeedbackSanitizer.Sanitize(null));

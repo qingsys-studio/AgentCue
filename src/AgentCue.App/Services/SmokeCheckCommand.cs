@@ -252,6 +252,9 @@ public static class SmokeCheckCommand
             errors.Add("event roundtrip");
         }
 
+        CheckWindowPlacementRoundtrip(rulesJson, errors);
+        CheckTitleFallbackMarker(errors);
+
         var manifest = new UpdateManifest
         {
             Version = "0.1.0",
@@ -317,6 +320,95 @@ public static class SmokeCheckCommand
         CheckIncomingEvent(errors);
     }
 
+    /// <summary>
+    /// 自定义坐标非空时必须往返；默认 null 不能把 WindowLeft / WindowTop 写进 JSON。
+    /// </summary>
+    internal static void CheckWindowPlacementRoundtrip(string? defaultRulesJson, List<string> errors)
+    {
+        ArgumentNullException.ThrowIfNull(errors);
+        if (string.IsNullOrWhiteSpace(defaultRulesJson))
+        {
+            errors.Add("window placement omitted");
+            return;
+        }
+
+        using (var defaultDocument = JsonDocument.Parse(defaultRulesJson))
+        {
+            if (defaultDocument.RootElement.TryGetProperty("WindowLeft", out _)
+                || defaultDocument.RootElement.TryGetProperty("WindowTop", out _))
+            {
+                errors.Add("window placement omitted");
+            }
+        }
+
+        var placed = new RulesConfig
+        {
+            HttpPort = 1,
+            AuthToken = "placement-token",
+            WindowLeft = 12.5,
+            WindowTop = -8.25
+        };
+        var placedJson = JsonSerializer.Serialize(placed);
+        using (var placedDocument = JsonDocument.Parse(placedJson))
+        {
+            if (!placedDocument.RootElement.TryGetProperty("WindowLeft", out var left)
+                || left.ValueKind != JsonValueKind.Number
+                || Math.Abs(left.GetDouble() - 12.5) > 0.0001
+                || !placedDocument.RootElement.TryGetProperty("WindowTop", out var top)
+                || top.ValueKind != JsonValueKind.Number
+                || Math.Abs(top.GetDouble() - (-8.25)) > 0.0001)
+            {
+                errors.Add("window placement serialized");
+            }
+        }
+
+        var restored = JsonSerializer.Deserialize<RulesConfig>(placedJson);
+        if (restored is null
+            || restored.WindowLeft is not double leftValue
+            || restored.WindowTop is not double topValue
+            || Math.Abs(leftValue - 12.5) > 0.0001
+            || Math.Abs(topValue - (-8.25)) > 0.0001)
+        {
+            errors.Add("window placement roundtrip");
+        }
+    }
+
+    /// <summary>
+    /// 兜底标题标记只允许出现在 RoutePayload.titleFallback，不能泄漏成事件顶层属性。
+    /// </summary>
+    internal static void CheckTitleFallbackMarker(List<string> errors)
+    {
+        ArgumentNullException.ThrowIfNull(errors);
+        var now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var marked = new AgentTaskEvent(
+            "evt-fallback",
+            "cursor",
+            "ctx",
+            "任务执行中",
+            null,
+            AgentTaskState.Running,
+            now,
+            "workspace",
+            new Dictionary<string, string> { [AgentTaskEvent.TitleFallbackKey] = AgentTaskKind.Running },
+            AgentTaskKind.Running);
+        var markedJson = JsonSerializer.Serialize(marked);
+        using var markedDocument = JsonDocument.Parse(markedJson);
+        if (markedDocument.RootElement.TryGetProperty("titleFallback", out _)
+            || markedDocument.RootElement.TryGetProperty("TitleFallback", out _)
+            || markedDocument.RootElement.TryGetProperty("FallbackTitleKind", out _))
+        {
+            errors.Add("titleFallback leaked");
+        }
+
+        if (!markedDocument.RootElement.TryGetProperty("RoutePayload", out var payload)
+            || payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty(AgentTaskEvent.TitleFallbackKey, out var marker)
+            || marker.GetString() != AgentTaskKind.Running)
+        {
+            errors.Add("titleFallback payload");
+        }
+    }
+
     private static void CheckIncomingEvent(List<string> errors)
     {
         var type = typeof(HttpHookCollector).GetNestedType("IncomingEvent", BindingFlags.NonPublic);
@@ -362,6 +454,15 @@ public static class SmokeCheckCommand
             || !sanitized.Contains("https://<REDACTED>@host/path", StringComparison.Ordinal))
         {
             errors.Add("sanitizer");
+        }
+
+        var query = FeedbackSanitizer.Sanitize(
+            "https://api.example.com/v1/run?tab=logs&api_key=sk_test_123");
+        if (query.Contains("sk_test_123", StringComparison.Ordinal)
+            || !query.Contains("tab=logs", StringComparison.Ordinal)
+            || !query.Contains("api_key=<REDACTED>", StringComparison.Ordinal))
+        {
+            errors.Add("sanitizer query");
         }
     }
 

@@ -486,4 +486,86 @@ public class EmitCommandHandlerTests
         Assert.NotEqual(".claude", title);
         Assert.Contains(title, new[] { "任务执行中", "Task Running" });
     }
+
+    [Fact]
+    public void CursorRunningWithoutPromptWorkspaceOrSession_IsIgnored()
+    {
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "cursor", "--route", "workspace", "--kind", "running"],
+            """{ "prompt": "", "workspace_roots": [], "conversation_id": "" }""");
+
+        Assert.Null(payload);
+    }
+
+    [Fact]
+    public void CursorRunning_WithAnyIdentity_IsKept()
+    {
+        var withPrompt = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "cursor", "--kind", "running"],
+            """{ "prompt": "rename the badge" }""");
+        var withWorkspace = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "cursor", "--kind", "running", "--workspace", "sample-repo"],
+            null);
+        var withSession = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "cursor", "--kind", "running"],
+            """{ "conversation_id": "sess-1" }""");
+
+        Assert.NotNull(withPrompt);
+        Assert.NotNull(withWorkspace);
+        Assert.NotNull(withSession);
+    }
+
+    [Fact]
+    public void NonCursorRunningWithoutIdentity_IsKept()
+    {
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--route", "terminal", "--kind", "running"],
+            null);
+
+        Assert.NotNull(payload);
+        Assert.Equal("claude", payload!["SourceId"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task CursorSilentRunning_DoesNotPost()
+    {
+        var sandbox = Path.Combine(AppContext.BaseDirectory, "agentcue-emit-silent-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var paths = AppPaths.AtRoot(sandbox);
+            Directory.CreateDirectory(paths.ConfigDirectory);
+            File.WriteAllText(paths.RulesFilePath, """{ "HttpPort": 19771, "AuthToken": "silent-token" }""");
+            var handler = new CapturingHandler();
+            using var http = new HttpClient(handler);
+
+            var exitCode = await EmitCommandHandler.RunAsync(
+                ["--emit", "--source", "cursor", "--kind", "running"],
+                """{ "prompt": " ", "workspace_roots": [] }""",
+                http,
+                paths);
+
+            Assert.Equal(0, exitCode);
+            Assert.Null(handler.LastRequest);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(sandbox))
+                {
+                    Directory.Delete(sandbox, recursive: true);
+                }
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public void TryReadMainWindow_RefreshesLiveProcess_AndReturnsZeroForMissingPid()
+    {
+        EmitCommandHandler.TryReadMainWindow(Environment.ProcessId);
+        Assert.Equal(IntPtr.Zero, EmitCommandHandler.TryReadMainWindow(-1));
+    }
 }

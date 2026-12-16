@@ -170,12 +170,25 @@ public sealed class AgentHookIntegrator
         return value.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text) ? text : null;
     }
 
+    /// <summary>
+    /// 当前托管命令必须同时带 AgentCue 可执行特征与 <c>--emit</c>。
+    /// 只含 <c>--emit</c> 的用户自定义命令在卸载时不能被误删。
+    /// 旧版 <c>notify-agentcue.ps1</c> 没有 <c>--emit</c>，仍单独识别以便迁移。
+    /// </summary>
     public static bool IsAgentCueCommand(string? command)
     {
-        return command is not null
-            && (command.Contains(SelfExecutableName, StringComparison.OrdinalIgnoreCase)
-                || command.Contains("notify-agentcue.ps1", StringComparison.OrdinalIgnoreCase)
-                || command.Contains("--emit", StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return false;
+        }
+
+        if (command.Contains("notify-agentcue.ps1", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return command.Contains("--emit", StringComparison.OrdinalIgnoreCase)
+            && command.Contains("AgentCue", StringComparison.OrdinalIgnoreCase);
     }
 
     private string Run(string name, Func<bool> action)

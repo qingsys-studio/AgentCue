@@ -20,7 +20,8 @@ internal static class Win32Native
             return false;
         }
 
-        if (IsIconic(hwnd))
+        var wasIconic = IsIconic(hwnd);
+        if (wasIconic)
         {
             ShowWindow(hwnd, SwRestore);
         }
@@ -33,6 +34,7 @@ internal static class Win32Native
         var currentThread = GetCurrentThreadId();
         var attachedForeground = false;
         var attachedTarget = false;
+        var foregrounded = false;
         try
         {
             if (foregroundThread != 0 && foregroundThread != currentThread)
@@ -46,7 +48,7 @@ internal static class Win32Native
             }
 
             BringWindowToTop(hwnd);
-            SetForegroundWindow(hwnd);
+            foregrounded = SetForegroundWindow(hwnd);
         }
         finally
         {
@@ -61,7 +63,31 @@ internal static class Win32Native
             }
         }
 
-        return true;
+        // 前台锁可能让 SetForegroundWindow 返回 false，但窗口其实已经在前台或已从最小化还原。
+        if (foregrounded || GetForegroundWindow() == hwnd)
+        {
+            return true;
+        }
+
+        return wasIconic && IsWindow(hwnd) && !IsIconic(hwnd);
+    }
+
+    /// <summary>句柄是否仍指向一个存在的窗口。已销毁的 Electron 子窗口在这里为 false。</summary>
+    public static bool IsWindowAlive(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            return IsWindow(hwnd);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     /// <summary>

@@ -102,7 +102,6 @@ public partial class MainWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        ApplyBackdrop();
         ApplyChrome();
         PlaceOnScreen();
         StartIdleBarAnimation();
@@ -118,11 +117,6 @@ public partial class MainWindow : Window
     protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
     {
         base.OnRenderSizeChanged(sizeInfo);
-
-        // 静息条(120×6)与胶囊(340×34)、展开面板的尺寸差极大，
-        // 原生圆角策略必须随尺寸重算，否则细条两端会被固定半径的圆弧切掉。
-        WindowBackdropHelper.RefreshCorners(this);
-
         if (_dragMoved)
         {
             return;
@@ -398,42 +392,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 接入原生 DWM 毛玻璃。必须在 HWND 就绪后调用（<see cref="OnSourceInitialized"/>）。
-    /// <para>
-    /// 按 <see cref="WindowBackdropHelper.UsesNativeBlur"/> 的结果切换两层材质：
-    /// 拿到模糊时用 72% 半透 Tint 让桌面/网页透上来；降级时换成 94% 实底，
-    /// 保证白底文档前不会出现"黑字透上来糊成一片"。
-    /// </para>
+    /// 窗口装饰：只设置工具窗口样式与点击穿透/激活策略，不涉及任何材质合成。
     /// </summary>
-    private void ApplyBackdrop()
-    {
-        var usesBlur = WindowBackdropHelper.Apply(this);
-        ApplyGlassTint(usesBlur);
-    }
-
-    /// <summary>
-    /// 切换 Tint 遮罩画刷。玻璃态与降级态用的是同一块 <see cref="Border"/>，
-    /// 只换画刷，不动布局，因此切换不会引起任何尺寸抖动。
-    /// </summary>
-    private void ApplyGlassTint(bool usesBlur)
-    {
-        var key = usesBlur ? "Glass.Tint" : "Glass.TintFallback";
-        if (TryFindResource(key) is not Brush tint)
-        {
-            return;
-        }
-
-        if (PillTintLayer is not null)
-        {
-            PillTintLayer.Background = tint;
-        }
-
-        if (ExpandedShell is not null)
-        {
-            ExpandedShell.Background = tint;
-        }
-    }
-
     private void ApplyChrome()
     {
         var hwnd = new WindowInteropHelper(this).Handle;
@@ -464,10 +424,15 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 按当前语义状态设置胶囊发光色。
+    /// 按当前语义状态设置胶囊状态点的发光色。
     /// <para>
     /// <c>DropShadowEffect</c> 是 Freezable、不在视觉树里，直接对它做数据绑定会静默失效
     /// （WPF 不会报错，但值永远不变）。因此改由代码在状态变化时显式赋值，最稳。
+    /// </para>
+    /// <para>
+    /// 注意：这里刻意<em>不</em>把状态色写进外发光。整条胶囊的发光一旦带状态色，
+    /// 340×34 的面积会形成明显彩色光晕（实测边缘泛青），与"克制"的视觉规范冲突。
+    /// 外发光保持中性，状态色只出现在左侧 6px 小圆点上。
     /// </para>
     /// </summary>
     private void ApplyPillStatus()
@@ -477,12 +442,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        PillChromeGlow.Color = _viewModel.CollapsedVisualState switch
-        {
-            AgentTaskKind.ActionRequired => CardAccentBrushConverter.ActionRequiredColor,
-            AgentTaskKind.Running => CardAccentBrushConverter.RunningColor,
-            _ => CardAccentBrushConverter.CompletedColor
-        };
+        // 中性柔影：浅色方案下"发光"没有意义（白底提不亮），
+        // 统一用中性黑，只靠 BlurRadius/Opacity 的动画维持呼吸节奏。
+        PillChromeGlow.Color = Colors.Black;
     }
 
     /// <summary>

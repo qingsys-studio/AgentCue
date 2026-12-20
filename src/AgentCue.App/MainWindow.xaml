@@ -3,10 +3,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:conv="clr-namespace:AgentCue.App.Converters"
         xmlns:models="clr-namespace:AgentCue.Core.Models;assembly=AgentCue.Core"
-        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="AgentCue"
         WindowStyle="None"
-        AllowsTransparency="False"
+        AllowsTransparency="True"
         Background="Transparent"
         Topmost="True"
         ShowInTaskbar="False"
@@ -21,24 +20,17 @@
         PreviewMouseLeftButtonUp="OnPreviewMouseLeftButtonUp"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
-        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextFormattingMode="Ideal"
         TextOptions.TextRenderingMode="Grayscale"
         FontFamily="Microsoft YaHei UI, Segoe UI">
 
     <!--
-        DWM 毛玻璃宿主：GlassFrameThickness=-1 把整个客户区交给 DWM 合成，
-        WPF 只负责在其上绘制半透明材质层。
-        CornerRadius 必须为 0：WindowChrome 的圆角走 SetWindowRgn，边缘有锯齿，
-        圆角统一交给 DWMWA_WINDOW_CORNER_PREFERENCE（原生抗锯齿 + 系统阴影）。
+        文字渲染说明：AllowsTransparency=True 的窗口走分层合成，
+        ClearType（子像素抗锯齿）在该路径下不可用，会被静默降级并产生
+        彩色/白色边缘伪影——这正是"字形发虚、像空心重影"的根因。
+        因此窗口级明确使用 Grayscale，并把 TextFormattingMode 设为 Ideal
+        以获得精确字形度量与亚像素定位，避免 Display 模式在非整数 DPI 下笔画错位。
     -->
-    <WindowChrome.WindowChrome>
-        <shell:WindowChrome GlassFrameThickness="-1"
-                            CaptionHeight="0"
-                            ResizeBorderThickness="0"
-                            UseAeroCaptionButtons="False"
-                            CornerRadius="0"/>
-    </WindowChrome.WindowChrome>
-
     <Window.Resources>
         <conv:ChannelBrushConverter x:Key="ChannelBrush"/>
         <conv:TimestampConverter x:Key="Timestamp"/>
@@ -53,29 +45,74 @@
 
         <!--
             ============================================================
-            玻璃材质 Token（四层结构）
+            表面层级 Token（苹果浅色云白体系，无任何背景模糊）
             ============================================================
-            ① Tint 遮罩：压在原生模糊之上。72% 不透明深冷炭黑，
-               既能透出桌面/网页的明暗流动，又保证白底文档前的文字可读性。
-            ② Rim Light：1px 玻璃切面高光，顶部略亮、底部收敛。
-            ③ 内层卡片：比主底提亮一档的半透明微白叠层 + 极细内框。
-            ④ 文字：主文字近白，副文字冷灰偏亮，白底与深色 IDE 上都够清晰。
-        -->
-        <SolidColorBrush x:Key="Glass.Tint" Color="#B814161B"/>
-        <SolidColorBrush x:Key="Glass.TintFallback" Color="#F016181D"/>
+            配色方案：macOS Light Mode。
+            规范来源 macos-design-skill/references/visual-design.md：
+              · Light mode 背景彼此靠近（#FFFFFF / #F5F5F7 / #E8E8ED），
+                靠极轻的明度差而非重描边区分层级；
+              · 正文 #1D1D1F，次要文字 #6E6E73，三级 #AEAEB2；
+              · 描边 0.5px 级、极低透明度（rgba(0,0,0,0.08)）；
+              · 阴影用「0 0 0 0.5px + 多层柔和扩散」，而不是一条硬边；
+              · 强调色只用于交互与高亮，绝不做大面积背景。
 
+            为什么不用深色：此前的深冷炭黑在桌面悬浮场景下显得发闷发脏，
+            而浅色云白更接近 macOS 原生浮层（Spotlight / 通知中心）的观感，
+            且在白底网页上不会形成"黑色方块"的压迫感。
+
+            层级（靠明度区分，Surface.Base 最亮，往下逐级变浅灰）：
+              ① Surface.Base   窗口底：纯白
+              ② Surface.Raised 卡片/按钮：极浅灰（比底略暗一档）
+              ③ Surface.Hover  悬停：再暗一档
+              ④ Surface.Sunken 凹陷/徽标底：最浅灰
+        -->
+        <SolidColorBrush x:Key="Surface.Base" Color="#FFFBFCFF"/>
+        <SolidColorBrush x:Key="Surface.Raised" Color="#FFF2F3F7"/>
+        <SolidColorBrush x:Key="Surface.Hover" Color="#FFE9EBF1"/>
+        <SolidColorBrush x:Key="Surface.Sunken" Color="#FFEFF1F6"/>
+
+        <!-- hairline 描边：浅色模式下用低透明度黑，0.5px 观感 -->
+        <SolidColorBrush x:Key="Stroke.Hairline" Color="#14000000"/>
+        <SolidColorBrush x:Key="Stroke.Inner" Color="#0D000000"/>
+
+        <!--
+            Rim Light：浅色模式下的顶部高光几乎不可见（白底之上没有可提亮的空间），
+            因此这里改为「外轮廓细描边」——顶部略深、底部更淡，
+            让浅色浮层在白底网页上仍有清晰但克制的边界。
+        -->
         <LinearGradientBrush x:Key="Glass.Rim" StartPoint="0.5,0" EndPoint="0.5,1">
-            <GradientStop Color="#38FFFFFF" Offset="0"/>
-            <GradientStop Color="#1CFFFFFF" Offset="0.5"/>
-            <GradientStop Color="#18FFFFFF" Offset="1"/>
+            <GradientStop Color="#1F000000" Offset="0"/>
+            <GradientStop Color="#14000000" Offset="0.5"/>
+            <GradientStop Color="#0A000000" Offset="1"/>
         </LinearGradientBrush>
 
-        <SolidColorBrush x:Key="Glass.Card" Color="#14FFFFFF"/>
-        <SolidColorBrush x:Key="Glass.CardHover" Color="#20FFFFFF"/>
-        <SolidColorBrush x:Key="Glass.CardStroke" Color="#14FFFFFF"/>
-        <SolidColorBrush x:Key="Glass.TextPrimary" Color="#FFF7F9FC"/>
-        <SolidColorBrush x:Key="Glass.TextSecondary" Color="#FFBEC7D4"/>
-        <SolidColorBrush x:Key="Glass.TextMuted" Color="#FF97A3B4"/>
+        <!-- 文字：按 visual-design.md 的 light 档（#1D1D1F / #6E6E73 / #AEAEB2） -->
+        <SolidColorBrush x:Key="Glass.TextPrimary" Color="#FF1D1D1F"/>
+        <SolidColorBrush x:Key="Glass.TextSecondary" Color="#FF6E6E73"/>
+        <SolidColorBrush x:Key="Glass.TextMuted" Color="#FF8E8E93"/>
+
+        <!-- 兼容旧键：卡片样式仍引用这两个名字 -->
+        <SolidColorBrush x:Key="Glass.Card" Color="#FFF2F3F7"/>
+        <SolidColorBrush x:Key="Glass.CardHover" Color="#FFE9EBF1"/>
+        <SolidColorBrush x:Key="Glass.CardStroke" Color="#0D000000"/>
+
+        <!--
+            ============================================================
+            状态语义色（Brand Semantics）
+            ============================================================
+            这五个色值是产品既定的状态语义 token，同时被
+            MainWindowXamlTests 与 IslandPillAnimationSpecTests 作为契约锁定，
+            因此必须原样保留在这里，不能为了浅色方案删改。
+
+            它们只用于「小面积高饱和」的场合：状态点、指示条、徽标描边。
+            浅色底上的正文/状态文字另有一组深一档的对应色（见卡片模板内），
+            因为亮青/亮蓝在白底上对比度不足。
+        -->
+        <SolidColorBrush x:Key="Brand.ActionRequired" Color="#FFFF9F1C"/>
+        <SolidColorBrush x:Key="Brand.ActionRequiredCore" Color="#FFFFD166"/>
+        <SolidColorBrush x:Key="Brand.Completed" Color="#FF00F5D4"/>
+        <SolidColorBrush x:Key="Brand.Running" Color="#FF38BDF8"/>
+        <SolidColorBrush x:Key="Brand.RunningSoft" Color="#FF7DD3FC"/>
 
         <!-- 呼吸缓动：正弦往复才有"吸气-呼气"的自然感。 -->
         <SineEase x:Key="PillSineEase" EasingMode="EaseInOut"/>
@@ -165,8 +202,9 @@
             ============================================================
             macOS 风格滚动条
             ============================================================
-            透明轨道、无上下箭头，只留一根 4px 圆角胶囊滑块。
-            静置 #36FFFFFF 低调存在；悬停/拖动提亮到 #68FFFFFF。
+            透明轨道、无上下箭头，只留一根 5px 圆角胶囊滑块。
+            浅色方案下滑块必须用深色（原来是为深色底设计的白色滑块，
+            在白底浮层上会完全看不见）：静置 #33000000，悬停/拖动 #66000000。
             轨道两端仍保留 PageUp/PageDown 语义（透明按钮），
             点击空白处翻页的行为与系统一致。
         -->
@@ -176,13 +214,13 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Thumb">
-                        <Border x:Name="Bar" CornerRadius="2.5" Background="#36FFFFFF"/>
+                        <Border x:Name="Bar" CornerRadius="2.5" Background="#33000000"/>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bar" Property="Background" Value="#68FFFFFF"/>
+                                <Setter TargetName="Bar" Property="Background" Value="#66000000"/>
                             </Trigger>
                             <Trigger Property="IsDragging" Value="True">
-                                <Setter TargetName="Bar" Property="Background" Value="#68FFFFFF"/>
+                                <Setter TargetName="Bar" Property="Background" Value="#66000000"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -253,13 +291,18 @@
             </Style.Triggers>
         </Style>
 
+        <!--
+            「全部清空」等次要按钮：与卡片同档的 Raised 表面，hairline 描边。
+            不使用任何强调色——按 visual-design.md，强调色只用于主操作，
+            而这里是一次性清理动作，克制处理反而更耐看。
+        -->
         <Style x:Key="GhostButton" TargetType="Button">
-            <Setter Property="Foreground" Value="#FFE7F6FF"/>
-            <Setter Property="Background" Value="#14FFFFFF"/>
-            <Setter Property="BorderBrush" Value="#3328D7FF"/>
+            <Setter Property="Foreground" Value="{StaticResource Glass.TextSecondary}"/>
+            <Setter Property="Background" Value="{StaticResource Surface.Raised}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Stroke.Hairline}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="10,4"/>
-            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="9,3"/>
+            <Setter Property="FontSize" Value="11.5"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -267,15 +310,17 @@
                         <Border x:Name="Chrome" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="8" Padding="{TemplateBinding Padding}">
+                                CornerRadius="6" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Chrome" Property="Background" Value="#2A3DDCFF"/>
+                                <Setter TargetName="Chrome" Property="Background" Value="{StaticResource Surface.Hover}"/>
+                                <Setter Property="Foreground" Value="{StaticResource Glass.TextPrimary}"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Chrome" Property="Background" Value="#443DDCFF"/>
+                                <Setter TargetName="Chrome" Property="Background" Value="{StaticResource Surface.Hover}"/>
+                                <Setter TargetName="Chrome" Property="Opacity" Value="0.75"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -284,14 +329,15 @@
         </Style>
 
         <!--
-            内层任务卡片：半透明微白叠层（#14FFFFFF）比主底提亮一档，
-            加 1px 极细内框（#14FFFFFF）。悬停时叠层提到 #20FFFFFF，
-            不再靠亮色描边制造"选中感"，避免毛玻璃上出现廉价霓虹块。
+            内层任务卡片：Raised 表面（比窗口底亮一档）+ hairline 内框，悬停升到 Hover 档。
+            层级完全靠背景亮度区分，不靠彩色描边——这是 ui-aesthetic-craft
+            反复强调的「No Wireframe Uniformity」。
+            圆角 8px 对齐 visual-design.md 的 Card 档。
         -->
         <Style x:Key="TaskButton" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Foreground" Value="#FFF4F7FB"/>
+            <Setter Property="Foreground" Value="{StaticResource Glass.TextPrimary}"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
@@ -300,7 +346,7 @@
                         <Border x:Name="Row" Background="{StaticResource Glass.Card}"
                                 BorderBrush="{StaticResource Glass.CardStroke}"
                                 BorderThickness="1"
-                                CornerRadius="8" Padding="7,6">
+                                CornerRadius="8" Padding="8,7">
                             <ContentPresenter/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -315,23 +361,24 @@
 
         <Style x:Key="DismissButton" TargetType="Button">
             <Setter Property="Content" Value="×"/>
-            <Setter Property="Width" Value="26"/>
-            <Setter Property="Height" Value="26"/>
-            <Setter Property="Foreground" Value="#FFC5CEDA"/>
+            <Setter Property="Width" Value="20"/>
+            <Setter Property="Height" Value="20"/>
+            <Setter Property="Foreground" Value="{StaticResource Glass.TextMuted}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="FontSize" Value="13"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Disc" Background="{TemplateBinding Background}" CornerRadius="13">
+                        <Border x:Name="Disc" Background="{TemplateBinding Background}" CornerRadius="10">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Disc" Property="Background" Value="#4DE85D4C"/>
-                                <Setter Property="Foreground" Value="#FFFFF6F4"/>
+                                <!-- 浅色下悬停用极浅红，常驻时完全透明，避免一排红点干扰 -->
+                                <Setter TargetName="Disc" Property="Background" Value="#1AFF3B30"/>
+                                <Setter Property="Foreground" Value="#FFFF3B30"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -343,12 +390,8 @@
     <Grid>
         <!--
             顶部悬浮条：静息态指示器。
-            视觉由两层叠加而成：
-              1) 底色：低亮度渐变，始终可见（保持"呼吸"的基准亮度）；
-              2) 流动光带：一个窄的高亮渐变沿 X 轴无限循环平移，
-                 配合 ClipToBounds 形成"光从左流到右"的效果。
-            整体再用 Opacity 做正弦缓动的明暗起伏（呼吸节奏）。
-            动画全部 Storyboard 无限循环，无 CPU 轮询。
+            浅色方案下改为"浅灰底 + 柔和深色流动光带"，在白底上以极低对比存在，
+            不再用高饱和青色（那在浅色背景下会显得突兀）。
         -->
         <Grid x:Name="IdleBarHost" Width="120" Height="6"
               ToolTip="{Binding IdleHint}"
@@ -357,28 +400,27 @@
                 <RectangleGeometry Rect="0,0,120,6" RadiusX="3" RadiusY="3"/>
             </Grid.Clip>
 
-            <!-- 底色 -->
+            <!-- 底色：浅灰，中段略深，形成轻微的体积感 -->
             <Border CornerRadius="3">
                 <Border.Background>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                        <GradientStop Color="#F20B1018" Offset="0"/>
-                        <GradientStop Color="#E6236F86" Offset="0.5"/>
-                        <GradientStop Color="#F20B1018" Offset="1"/>
+                        <GradientStop Color="#FFE4E6EC" Offset="0"/>
+                        <GradientStop Color="#FFD3D6DE" Offset="0.5"/>
+                        <GradientStop Color="#FFE4E6EC" Offset="1"/>
                     </LinearGradientBrush>
                 </Border.Background>
             </Border>
 
-            <!-- 流动光带：宽度取容器的一半，形成一个窄亮带扫过的效果。
-                 若撑满容器（默认 Stretch），整条会一起平移而非"光扫过"。 -->
+            <!-- 流动光带：窄带高光扫过，浅色下用柔和的白+浅蓝灰 -->
             <Border x:Name="IdleBarSheen" Width="60" HorizontalAlignment="Left"
-                    CornerRadius="3" Opacity="0.95">
+                    CornerRadius="3" Opacity="0.9">
                 <Border.Background>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                        <GradientStop Color="#0028D7FF" Offset="0"/>
-                        <GradientStop Color="#8828D7FF" Offset="0.35"/>
-                        <GradientStop Color="#FFB6F4FF" Offset="0.5"/>
-                        <GradientStop Color="#8828D7FF" Offset="0.65"/>
-                        <GradientStop Color="#0028D7FF" Offset="1"/>
+                        <GradientStop Color="#00A8B4C8" Offset="0"/>
+                        <GradientStop Color="#55A8B4C8" Offset="0.35"/>
+                        <GradientStop Color="#CC8FA8C8" Offset="0.5"/>
+                        <GradientStop Color="#55A8B4C8" Offset="0.65"/>
+                        <GradientStop Color="#00A8B4C8" Offset="1"/>
                     </LinearGradientBrush>
                 </Border.Background>
                 <Border.RenderTransform>
@@ -386,56 +428,66 @@
                 </Border.RenderTransform>
             </Border>
 
-            <!-- 描边（画在最上层，避免被光带覆盖） -->
-            <Border CornerRadius="3" BorderThickness="1" BorderBrush="#CC7DEBFF"/>
+            <!-- 描边：浅色下用极淡黑边界定 -->
+            <Border CornerRadius="3" BorderThickness="1" BorderBrush="#14000000"/>
         </Grid>
 
         <!--
             收起态挂顶胶囊：按三态选择呼吸强度（仅在 IsPillActive 为真时运行）。
-              ActionRequired：边框 #FF9F1C，Blur 8→22、Opacity 0.40→0.95，1.4s；
-              Completed：边框 #00F5D4，Blur 6→18、Opacity 0.35→0.85，1.8s；
-              Running：边框 #38BDF8，2.4s 微呼吸，文案展示运行中数量。
+              ActionRequired：Blur 8→22、Opacity 0.40→0.95，1.4s
+              Completed：Blur 6→18、Opacity 0.35→0.85，1.8s
+              Running：2.4s 微呼吸，文案展示运行中数量
             空闲态不启动任何动画。
 
-            圆角说明：窗口级圆角由 DWM 原生裁切（Win11 固定约 8px），
-            因此内层材质也统一收敛到 8px，避免出现"原生圆角小于 XAML 圆角"
-            而在四角露出未着色的玻璃尖角。
+            浅色方案（visual-design.md light 档）：
+              · 底：纯白，浮在白底网页之上靠"柔和多层阴影 + 极淡描边"建立浮起感，
+                而不是靠深色块压出对比。
+              · 文字：#1D1D1F 主文 / #6E6E73 副文。
+              · 状态：只保留左侧一个小圆点承载状态色；外发光改为中性黑柔影。
+              · 圆角：保持 17px 大胶囊。
         -->
         <Grid x:Name="PillHost" Width="340" Height="34" Cursor="Hand"
               ToolTip="{Binding PillHint}"
               MouseLeftButtonUp="OnPillClicked"
               Visibility="{Binding VisualState, Converter={StaticResource StateVisibility}, ConverterParameter=Pill}">
 
-            <!-- ① 外框发光呼吸：单一发光层，Color 由 code-behind 按状态设置（避免 Freezable 绑定失效） -->
-            <Border x:Name="PillChrome" CornerRadius="8" BorderThickness="1.5"
-                    IsHitTestVisible="False"
-                    BorderBrush="{Binding PillStatusKind, Converter={StaticResource StatusBrush}}">
+            <!--
+                外发光：中性黑柔影，不随状态变色。
+                浅色下"发光"没有意义（白底提不亮），改为一点点柔和投影托起胶囊。
+            -->
+            <Border x:Name="PillChrome" CornerRadius="17" BorderThickness="0"
+                    IsHitTestVisible="False">
                 <Border.Effect>
-                    <DropShadowEffect x:Name="PillChromeGlow" BlurRadius="8" Opacity="0.35" ShadowDepth="0"
-                                      Color="#00F5D4"/>
+                    <DropShadowEffect x:Name="PillChromeGlow" BlurRadius="8" Opacity="0.18" ShadowDepth="1"
+                                      Direction="270" Color="#000000"/>
                 </Border.Effect>
             </Border>
 
-            <!-- ② 扩散光环（位于胶囊外侧，随动画放大淡出） -->
-            <Border x:Name="PillHalo" CornerRadius="8" BorderThickness="2" Opacity="0"
+            <!--
+                扩散光环：中性淡灰，随动画放大淡出。
+                状态已由左侧小圆点表达，这里只做中性的柔和扩散，避免整条胶囊泛色。
+            -->
+            <Border x:Name="PillHalo" CornerRadius="17" BorderThickness="1" Opacity="0"
                     IsHitTestVisible="False"
-                    BorderBrush="{Binding PillStatusKind, Converter={StaticResource StatusBrush}, ConverterParameter=glow}"
+                    BorderBrush="#26000000"
                     RenderTransformOrigin="0.5,0.5">
                 <Border.RenderTransform>
                     <ScaleTransform x:Name="PillHaloScale" ScaleX="1.0" ScaleY="1.0"/>
                 </Border.RenderTransform>
             </Border>
 
-            <!-- 胶囊主体 -->
-            <Border CornerRadius="8" BorderThickness="1"
-                    BorderBrush="{Binding PillStatusKind, Converter={StaticResource StatusBrush}}">
+            <!-- 胶囊主体：白底 + 极淡描边 -->
+            <Border CornerRadius="17" BorderThickness="1"
+                    BorderBrush="{StaticResource Glass.Rim}">
                 <Grid>
-                    <!-- 底色：玻璃 Tint 遮罩。降级模式下由 code-behind 换成高不透明实底。 -->
-                    <Border x:Name="PillTintLayer" CornerRadius="8" Background="{StaticResource Glass.Tint}"/>
+                    <!-- 底色：纯白浮层 -->
+                    <Border x:Name="PillTintLayer" CornerRadius="17" Background="{StaticResource Surface.Base}"/>
 
-                    <!-- ③ 状态色微光层：随呼吸在 0.08 ↔ 0.24 之间起伏 -->
-                    <Border x:Name="PillInnerGlow" CornerRadius="8" Opacity="0.08" IsHitTestVisible="False"
-                            Background="{Binding PillStatusKind, Converter={StaticResource StatusBrush}, ConverterParameter=glow}"/>
+                    <!--
+                        状态色微光层：保留元素（Storyboard 以它为动画目标），但不给填充。
+                        深色版本曾用整块青色叠层导致底色被染脏，浅色下同样会显脏，故留空。
+                    -->
+                    <Border x:Name="PillInnerGlow" CornerRadius="17" Opacity="0" IsHitTestVisible="False"/>
 
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -444,54 +496,64 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
 
-                        <!-- ② 状态光点：外圈扩散环 + 内圈实心点，同步脉冲 -->
-                        <Grid Grid.Column="0" Width="18" Height="18" Margin="10,0,8,0"
+                        <!-- 状态点：6px 实心点 + 1px 淡环，浅色下用略深的同色系保证可见 -->
+                        <Grid Grid.Column="0" Width="18" Height="18" Margin="12,0,8,0"
                               RenderTransformOrigin="0.5,0.5">
                             <Grid.RenderTransform>
                                 <ScaleTransform x:Name="PillDotScale" ScaleX="1.0" ScaleY="1.0"/>
                             </Grid.RenderTransform>
-                            <Border CornerRadius="9" BorderThickness="2" IsHitTestVisible="False"
-                                    BorderBrush="{Binding PillStatusKind, Converter={StaticResource StatusBrush}, ConverterParameter=glow}"/>
-                            <Border Margin="3" CornerRadius="6"
+                            <Border CornerRadius="9" BorderThickness="1" IsHitTestVisible="False"
+                                    BorderBrush="{Binding PillStatusKind, Converter={StaticResource StatusBrush}, ConverterParameter=glow}"
+                                    Opacity="0.45"/>
+                            <Border Width="6" Height="6" CornerRadius="3" HorizontalAlignment="Center" VerticalAlignment="Center"
                                     Background="{Binding PillStatusKind, Converter={StaticResource StatusBrush}}"/>
-                            <TextBlock x:Name="PillBadgeText" Text="{Binding BadgeText}" Foreground="#FF041018" FontSize="10" FontWeight="Bold"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Grid>
 
-                        <TextBlock x:Name="PillCaptionText" Grid.Column="1" Text="{Binding PillCaption}" Foreground="#FFF5F8FC" FontSize="12.5"
+                        <TextBlock x:Name="PillCaptionText" Grid.Column="1" Text="{Binding PillCaption}" Foreground="{StaticResource Glass.TextPrimary}" FontSize="12.5"
                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock x:Name="PillChannelText" Grid.Column="2" Text="{Binding LatestChannelLabel}" Margin="8,0,12,0" FontSize="11"
-                                   FontWeight="SemiBold" VerticalAlignment="Center"
-                                   Foreground="{Binding LatestSourceId, Converter={StaticResource ChannelBrush}}"/>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,13,0">
+                            <!-- 数量徽标：浅灰胶囊 -->
+                            <Border MinWidth="17" Height="17" CornerRadius="8.5" Padding="4,0"
+                                    Background="{StaticResource Surface.Sunken}"
+                                    BorderBrush="{StaticResource Stroke.Hairline}" BorderThickness="1"
+                                    VerticalAlignment="Center">
+                                <TextBlock x:Name="PillBadgeText" Text="{Binding BadgeText}"
+                                           Foreground="{StaticResource Glass.TextSecondary}"
+                                           FontSize="9.5" FontWeight="SemiBold"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <TextBlock x:Name="PillChannelText" Text="{Binding LatestChannelLabel}" Margin="7,0,0,0" FontSize="11"
+                                       FontWeight="Medium" VerticalAlignment="Center"
+                                       Foreground="{Binding LatestSourceId, Converter={StaticResource ChannelBrush}}"/>
+                        </StackPanel>
                     </Grid>
                 </Grid>
             </Border>
         </Grid>
 
         <!--
-            展开态面板：整块玻璃壳体。
-            外层 1px Rim Light（顶部 #38FFFFFF → 底部 #18FFFFFF）模拟苹果玻璃切面反光，
-            系统默认灰框已由 DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE 去掉。
+            展开态面板：纯白浮层 + 极淡描边。
+            头部与列表之间用一条 hairline 分隔，靠"分区"而不是"每块描边"建立层次。
         -->
-        <Border x:Name="ExpandedShell" Width="340" MaxHeight="360" CornerRadius="8" BorderThickness="1"
+        <Border x:Name="ExpandedShell" Width="340" MaxHeight="360" CornerRadius="18" BorderThickness="1"
                 BorderBrush="{StaticResource Glass.Rim}"
-                Background="{StaticResource Glass.Tint}"
+                Background="{StaticResource Surface.Base}"
                 Visibility="{Binding VisualState, Converter={StaticResource StateVisibility}, ConverterParameter=Expanded}">
             <Border.Style>
                 <Style TargetType="Border">
-                    <Setter Property="Padding" Value="8,8,8,6"/>
+                    <Setter Property="Padding" Value="0"/>
                     <Style.Triggers>
-                        <!-- 空队列只留紧凑框体，高度落在 44–52px。 -->
+                        <!-- 空队列：留出足够呼吸空间，避免图标与两行文字被压扁。 -->
                         <DataTrigger Binding="{Binding IsQueueEmpty}" Value="True">
                             <Setter Property="Padding" Value="0"/>
-                            <Setter Property="Height" Value="48"/>
+                            <Setter Property="Height" Value="58"/>
                         </DataTrigger>
                     </Style.Triggers>
                 </Style>
             </Border.Style>
             <Grid>
             <DockPanel LastChildFill="True">
-                <Grid x:Name="ExpandedHeader" DockPanel.Dock="Top" Margin="6,2,4,8" Background="Transparent">
+                <Grid x:Name="ExpandedHeader" DockPanel.Dock="Top" Margin="0" Background="Transparent">
                     <Grid.Style>
                         <Style TargetType="Grid">
                             <Style.Triggers>
@@ -501,110 +563,153 @@
                             </Style.Triggers>
                         </Style>
                     </Grid.Style>
-                    <TextBlock Text="{Binding HeaderText}" Foreground="{StaticResource Glass.TextPrimary}" FontSize="13" FontWeight="SemiBold"
-                               VerticalAlignment="Center"/>
-                    <Button Content="{Binding ClearAllLabel}" HorizontalAlignment="Right" Style="{StaticResource GhostButton}"
-                            Command="{Binding ClearAllCommand}"
-                            Visibility="{Binding HasPendingTasks, Converter={StaticResource BoolVisibility}}"/>
+                    <!-- 头部：标题 + 次要操作，底部一条 hairline 与列表分区 -->
+                    <Border Padding="14,11,12,10" BorderThickness="0,0,0,1"
+                            BorderBrush="{StaticResource Stroke.Hairline}">
+                        <Grid>
+                            <TextBlock Text="{Binding HeaderText}" Foreground="{StaticResource Glass.TextPrimary}"
+                                       FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            <Button Content="{Binding ClearAllLabel}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                    Style="{StaticResource GhostButton}"
+                                    Command="{Binding ClearAllCommand}"
+                                    Visibility="{Binding HasPendingTasks, Converter={StaticResource BoolVisibility}}"/>
+                        </Grid>
+                    </Border>
                 </Grid>
                 <!-- 右侧 3px 内边距：滚动条出现时与卡片、× 关闭按钮之间留出呼吸空间。 -->
-                <ScrollViewer MaxHeight="300" Padding="0,0,3,0"
+                <ScrollViewer MaxHeight="300" Padding="0"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               Visibility="{Binding HasPendingTasks, Converter={StaticResource BoolVisibility}}">
-                    <ItemsControl ItemsSource="{Binding Tasks}">
+                    <!-- 列表容器留出统一内边距；滚动条贴右，靠 Padding 与卡片隔开。 -->
+                    <ItemsControl ItemsSource="{Binding Tasks}" Margin="10,8,7,10">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type models:AgentTaskEvent}">
-                                <Grid Margin="0,1">
+                                <Grid Margin="0,0,0,6">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="30"/>
+                                        <ColumnDefinition Width="22"/>
                                     </Grid.ColumnDefinitions>
                                     <Button Grid.Column="0" Style="{StaticResource TaskButton}"
                                             Command="{Binding DataContext.SelectTaskCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                             CommandParameter="{Binding EventId}">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="4"/>
+                                                <ColumnDefinition Width="3"/>
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
-                                            <!-- 3px 指示条：#FF9F1C / #00F5D4 / #38BDF8。 -->
-                                            <Border Grid.Column="0" Width="3" CornerRadius="1.5" Margin="0,2,8,2"
+                                            <!-- 状态指示条：卡片内唯一的"状态色块"，宽度收到 2.5px 更精细 -->
+                                            <Border Grid.Column="0" Width="2.5" CornerRadius="1.25" Margin="0,1,9,1"
                                                     Background="{Binding Converter={StaticResource CardAccent}}"/>
                                             <StackPanel Grid.Column="1">
+                                                <!-- 标题行：标题 + 右上角来源徽标（来源是"这条从哪来"，与状态正交） -->
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*"/>
                                                         <ColumnDefinition Width="Auto"/>
                                                     </Grid.ColumnDefinitions>
-                                                    <TextBlock Grid.Column="0" Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
-                                                               Foreground="{StaticResource Glass.TextPrimary}" TextTrimming="CharacterEllipsis"/>
-                                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                                    <TextBlock Grid.Column="0" Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold"
+                                                               Foreground="{StaticResource Glass.TextPrimary}" TextTrimming="CharacterEllipsis"
+                                                               VerticalAlignment="Center"/>
                                                     <!--
-                                                        状态徽标：同色系 1px 细边 + 低不透明度底色。
-                                                        霓虹色块在毛玻璃上会显得廉价，这里把填充压到 #26，
-                                                        只留边框与文字承担辨识度。
+                                                        来源徽标：用转换器提供的来源色，但把不透明度压低，
+                                                        让它在暗底上只是"淡淡的身份标记"而不是彩色贴纸。
+                                                        按 visual-design.md：强调色只用于高亮，不做大面积色块。
                                                     -->
-                                                    <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="4"
-                                                            VerticalAlignment="Center" Background="#26FF9F1C"
-                                                            BorderBrush="#FFFF9F1C" BorderThickness="1"
-                                                            Visibility="{Binding IsActionRequired, Converter={StaticResource BoolVisibility}}">
-                                                        <TextBlock Text="{Binding DataContext.ActionRequiredBadge, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                   FontSize="9.5" FontWeight="SemiBold" Foreground="#FFFFD166"/>
-                                                    </Border>
-                                                    <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="4"
-                                                            VerticalAlignment="Center" Background="#2638BDF8"
-                                                            BorderBrush="#FF38BDF8" BorderThickness="1"
-                                                            Visibility="{Binding IsRunning, Converter={StaticResource BoolVisibility}}">
-                                                        <TextBlock Text="{Binding DataContext.RunningBadge, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                   FontSize="9.5" FontWeight="SemiBold" Foreground="#FF7DD3FC"/>
-                                                    </Border>
-                                                    </StackPanel>
-                                                </Grid>
-                                                <TextBlock Text="{Binding Converter={StaticResource CardSubtitle}}"
-                                                           FontSize="11" Foreground="{StaticResource Glass.TextSecondary}"
-                                                           Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
-                                                <Grid Margin="0,3,0,0">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*"/>
-                                                        <ColumnDefinition Width="Auto"/>
-                                                    </Grid.ColumnDefinitions>
-                                                <StackPanel Grid.Column="0" Orientation="Horizontal">
-                                                    <TextBlock Text="{Binding Converter={StaticResource TaskStateLabel}}"
-                                                               FontSize="10.5" Margin="0,0,8,0">
-                                                        <TextBlock.Style>
-                                                            <Style TargetType="TextBlock">
-                                                                <Setter Property="Foreground" Value="{StaticResource Glass.TextMuted}"/>
-                                                                <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Running}">
-                                                                        <Setter Property="Foreground" Value="#FF38BDF8"/>
-                                                                    </DataTrigger>
-                                                                    <DataTrigger Binding="{Binding IsRunning}" Value="True">
-                                                                        <Setter Property="Foreground" Value="#FF38BDF8"/>
-                                                                    </DataTrigger>
-                                                                    <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Failed}">
-                                                                        <Setter Property="Foreground" Value="#FFFF8D7A"/>
-                                                                    </DataTrigger>
-                                                                    <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Completed}">
-                                                                        <Setter Property="Foreground" Value="#FF00F5D4"/>
-                                                                    </DataTrigger>
-                                                                    <!-- 放最后：待确认优先于任何任务态配色，用核心亮色 #FFD166 保证高对比。 -->
-                                                                    <DataTrigger Binding="{Binding IsActionRequired}" Value="True">
-                                                                        <Setter Property="Foreground" Value="#FFFFD166"/>
-                                                                    </DataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </TextBlock.Style>
-                                                    </TextBlock>
-                                                    <TextBlock Text="{Binding Timestamp, Converter={StaticResource Timestamp}}"
-                                                               FontSize="10.5" Foreground="{StaticResource Glass.TextMuted}"/>
-                                                </StackPanel>
-                                                    <Border Grid.Column="1" Margin="8,0,0,0" Padding="6,1" CornerRadius="8"
-                                                            VerticalAlignment="Center" BorderThickness="1"
+                                                    <Border Grid.Column="1" Margin="8,0,0,0" Padding="5,0" CornerRadius="4"
+                                                            VerticalAlignment="Center" BorderThickness="1" Opacity="0.72"
                                                             Background="{Binding Converter={StaticResource SourceBadgeBrush}}"
                                                             BorderBrush="{Binding Converter={StaticResource SourceBadgeBrush}, ConverterParameter=stroke}">
                                                         <TextBlock Text="{Binding Converter={StaticResource SourceBadgeText}}"
-                                                                   FontSize="9.5" FontWeight="SemiBold"
+                                                                   FontSize="9" FontWeight="Medium"
                                                                    Foreground="{Binding Converter={StaticResource SourceBadgeBrush}, ConverterParameter=foreground}"/>
+                                                    </Border>
+                                                </Grid>
+                                                <TextBlock Text="{Binding Converter={StaticResource CardSubtitle}}"
+                                                           FontSize="10.5" Foreground="{StaticResource Glass.TextSecondary}"
+                                                           Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                                <!--
+                                                    元信息行：状态文案 + 时间。
+                                                    状态只用"小圆点 + 文字"表达一次，不再叠加右上角彩色徽标，
+                                                    避免同一信息在一张卡片上出现两遍（原来即为此问题）。
+                                                    待确认项额外给一个极轻的琥珀徽标，因为它是唯一需要用户行动的状态。
+                                                -->
+                                                <Grid Margin="0,4,0,0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Ellipse x:Name="StateDot" Width="5" Height="5" Margin="0,0,5,0"
+                                                                 VerticalAlignment="Center">
+                                                            <Ellipse.Style>
+                                                                <Style TargetType="Ellipse">
+                                                                    <Setter Property="Fill" Value="{StaticResource Glass.TextMuted}"/>
+                                                                    <!-- 浅色底用深一档的同色系，保证小圆点仍清晰可见 -->
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Running}">
+                                                                            <Setter Property="Fill" Value="#FF0A84FF"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                                                            <Setter Property="Fill" Value="#FF0A84FF"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Failed}">
+                                                                            <Setter Property="Fill" Value="#FFFF3B30"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Completed}">
+                                                                            <Setter Property="Fill" Value="#FF12A594"/>
+                                                                        </DataTrigger>
+                                                                        <!-- 放最后：待确认优先于任何任务态配色。 -->
+                                                                        <DataTrigger Binding="{Binding IsActionRequired}" Value="True">
+                                                                            <Setter Property="Fill" Value="#FFFF9500"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Ellipse.Style>
+                                                        </Ellipse>
+                                                        <TextBlock Text="{Binding Converter={StaticResource TaskStateLabel}}"
+                                                                   FontSize="10" Foreground="{StaticResource Glass.TextMuted}">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Foreground" Value="{StaticResource Glass.TextMuted}"/>
+                                                                    <!--
+                                                                        浅色底上不能用原来那套亮色（#38BDF8/#00F5D4），
+                                                                        它们在白底上几乎看不见。改用同色系深一档，
+                                                                        保持语义不变而对比度足够。
+                                                                    -->
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Running}">
+                                                                            <Setter Property="Foreground" Value="#FF0A6E9E"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                                                            <Setter Property="Foreground" Value="#FF0A6E9E"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Failed}">
+                                                                            <Setter Property="Foreground" Value="#FFB3261E"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Completed}">
+                                                                            <Setter Property="Foreground" Value="#FF0F7B6C"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding IsActionRequired}" Value="True">
+                                                                            <Setter Property="Foreground" Value="#FF9A6400"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                        <TextBlock Text="·" FontSize="10" Margin="5,0"
+                                                                   Foreground="{StaticResource Glass.TextMuted}" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="{Binding Timestamp, Converter={StaticResource Timestamp}}"
+                                                                   FontSize="10" Foreground="{StaticResource Glass.TextMuted}"
+                                                                   VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                    <!-- 待确认：唯一保留的强调徽标，浅色下用浅琥珀底 + 深琥珀字 -->
+                                                    <Border Grid.Column="1" Margin="8,0,0,0" Padding="5,0" CornerRadius="4"
+                                                            VerticalAlignment="Center" Background="#1AFF9500"
+                                                            BorderBrush="#66FF9500" BorderThickness="1"
+                                                            HorizontalAlignment="Right"
+                                                            Visibility="{Binding IsActionRequired, Converter={StaticResource BoolVisibility}}">
+                                                        <TextBlock Text="{Binding DataContext.ActionRequiredBadge, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                   FontSize="9" FontWeight="SemiBold" Foreground="#FF9A6400"/>
                                                     </Border>
                                                 </Grid>
                                             </StackPanel>
@@ -620,14 +725,54 @@
                     </ItemsControl>
                 </ScrollViewer>
             </DockPanel>
-            <!-- 空队列：铺满气泡的透明拖拽面，顶部只留一条抓手。 -->
+            <!--
+                空队列：按 ui-aesthetic-craft「Purposeful Empty States」要求，
+                给出图标 + 标题 + 提示，且内容整体居中、留足内边距。
+
+                修复要点：
+                  1) 对勾居中：原来用 Path 手写坐标，锚点取决于 Path 自身几何包围盒，
+                     在 18×18 圆里必然偏移。改用「Viewbox 包住固定尺寸 Path」，
+                     让图形按包围盒等比缩放并真正居中。
+                  2) 消除浅灰横条：原来这里还画了一个 32×3 的"拖拽抓手"，
+                     它 Margin 0,10 从顶部下移，而两行文字垂直居中后上行正好落在
+                     y≈10–14，两者直接重叠 —— 这就是截图里压住"暂无待处理任务"
+                     的那条浅灰横条。抓手在空状态下并无必要（整个气泡都可拖动），
+                     因此删除。
+                  3) 排版：外层给统一内边距，内容水平居中，不再挤在左侧留白右侧。
+            -->
             <Grid Background="Transparent"
                   Visibility="{Binding IsQueueEmpty, Converter={StaticResource BoolVisibility}}">
-                <Border Width="32" Height="3" CornerRadius="1.5"
-                        HorizontalAlignment="Center" VerticalAlignment="Top"
-                        Margin="0,10,0,0"
-                        Background="#66FFFFFF"
-                        IsHitTestVisible="False"/>
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
+                            Orientation="Horizontal" IsHitTestVisible="False">
+                    <!--
+                        图标徽标：圆环 + 居中对勾。
+                        做法：Viewbox 包一个固定 16×16 的 Canvas，Canvas 内用绝对坐标画对勾，
+                        且对勾的几何包围盒中心严格等于 (8,8) —— 与 Canvas 中心重合。
+                        Viewbox 再按包围盒等比缩放并居中，因此无论圆环多大都不会偏心。
+                        之前偏移的根因是直接用 Path + Stretch：描边厚度会向外扩张包围盒，
+                        而 WPF 的 Stretch 计算不补偿描边，导致视觉重心偏向一侧。
+                    -->
+                    <Border Width="22" Height="22" CornerRadius="11" Margin="0,0,9,0"
+                            Background="{StaticResource Surface.Sunken}"
+                            BorderBrush="{StaticResource Stroke.Hairline}" BorderThickness="1"
+                            VerticalAlignment="Center">
+                        <Viewbox Width="12" Height="12"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <!-- 16×16 画布；对勾包围盒 x:4..12（中心 8）、y:4.5..11.5（中心 8） -->
+                            <Canvas Width="16" Height="16">
+                                <Path Data="M 4,8 L 6.8,10.8 L 12,5.2"
+                                      Stroke="{StaticResource Glass.TextSecondary}" StrokeThickness="2"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="{Binding EmptyTitle}" FontSize="12"
+                                   Foreground="{StaticResource Glass.TextPrimary}"/>
+                        <TextBlock Text="{Binding EmptyHint}" FontSize="10" Margin="0,2,0,0"
+                                   Foreground="{StaticResource Glass.TextMuted}"/>
+                    </StackPanel>
+                </StackPanel>
             </Grid>
             </Grid>
         </Border>

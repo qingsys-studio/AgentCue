@@ -3,9 +3,10 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:conv="clr-namespace:AgentCue.App.Converters"
         xmlns:models="clr-namespace:AgentCue.Core.Models;assembly=AgentCue.Core"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="AgentCue"
         WindowStyle="None"
-        AllowsTransparency="True"
+        AllowsTransparency="False"
         Background="Transparent"
         Topmost="True"
         ShowInTaskbar="False"
@@ -23,6 +24,21 @@
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="Grayscale"
         FontFamily="Microsoft YaHei UI, Segoe UI">
+
+    <!--
+        DWM 毛玻璃宿主：GlassFrameThickness=-1 把整个客户区交给 DWM 合成，
+        WPF 只负责在其上绘制半透明材质层。
+        CornerRadius 必须为 0：WindowChrome 的圆角走 SetWindowRgn，边缘有锯齿，
+        圆角统一交给 DWMWA_WINDOW_CORNER_PREFERENCE（原生抗锯齿 + 系统阴影）。
+    -->
+    <WindowChrome.WindowChrome>
+        <shell:WindowChrome GlassFrameThickness="-1"
+                            CaptionHeight="0"
+                            ResizeBorderThickness="0"
+                            UseAeroCaptionButtons="False"
+                            CornerRadius="0"/>
+    </WindowChrome.WindowChrome>
+
     <Window.Resources>
         <conv:ChannelBrushConverter x:Key="ChannelBrush"/>
         <conv:TimestampConverter x:Key="Timestamp"/>
@@ -34,6 +50,32 @@
         <conv:SourceBadgeBrushConverter x:Key="SourceBadgeBrush"/>
         <conv:BoolVisibilityConverter x:Key="BoolVisibility"/>
         <conv:StatusBrushConverter x:Key="StatusBrush"/>
+
+        <!--
+            ============================================================
+            玻璃材质 Token（四层结构）
+            ============================================================
+            ① Tint 遮罩：压在原生模糊之上。72% 不透明深冷炭黑，
+               既能透出桌面/网页的明暗流动，又保证白底文档前的文字可读性。
+            ② Rim Light：1px 玻璃切面高光，顶部略亮、底部收敛。
+            ③ 内层卡片：比主底提亮一档的半透明微白叠层 + 极细内框。
+            ④ 文字：主文字近白，副文字冷灰偏亮，白底与深色 IDE 上都够清晰。
+        -->
+        <SolidColorBrush x:Key="Glass.Tint" Color="#B814161B"/>
+        <SolidColorBrush x:Key="Glass.TintFallback" Color="#F016181D"/>
+
+        <LinearGradientBrush x:Key="Glass.Rim" StartPoint="0.5,0" EndPoint="0.5,1">
+            <GradientStop Color="#38FFFFFF" Offset="0"/>
+            <GradientStop Color="#1CFFFFFF" Offset="0.5"/>
+            <GradientStop Color="#18FFFFFF" Offset="1"/>
+        </LinearGradientBrush>
+
+        <SolidColorBrush x:Key="Glass.Card" Color="#14FFFFFF"/>
+        <SolidColorBrush x:Key="Glass.CardHover" Color="#20FFFFFF"/>
+        <SolidColorBrush x:Key="Glass.CardStroke" Color="#14FFFFFF"/>
+        <SolidColorBrush x:Key="Glass.TextPrimary" Color="#FFF7F9FC"/>
+        <SolidColorBrush x:Key="Glass.TextSecondary" Color="#FFBEC7D4"/>
+        <SolidColorBrush x:Key="Glass.TextMuted" Color="#FF97A3B4"/>
 
         <!-- 呼吸缓动：正弦往复才有"吸气-呼气"的自然感。 -->
         <SineEase x:Key="PillSineEase" EasingMode="EaseInOut"/>
@@ -119,13 +161,94 @@
                              EasingFunction="{StaticResource PillSineEase}"/>
         </Storyboard>
 
+        <!--
+            ============================================================
+            macOS 风格滚动条
+            ============================================================
+            透明轨道、无上下箭头，只留一根 4px 圆角胶囊滑块。
+            静置 #36FFFFFF 低调存在；悬停/拖动提亮到 #68FFFFFF。
+            轨道两端仍保留 PageUp/PageDown 语义（透明按钮），
+            点击空白处翻页的行为与系统一致。
+        -->
+        <Style x:Key="MacScrollThumb" TargetType="Thumb">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border x:Name="Bar" CornerRadius="2.5" Background="#36FFFFFF"/>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bar" Property="Background" Value="#68FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsDragging" Value="True">
+                                <Setter TargetName="Bar" Property="Background" Value="#68FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="MacScrollPageButton" TargetType="RepeatButton">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Border Background="Transparent"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!--
+            隐式样式：本窗口所有 ScrollBar 都走这套模板。
+            本窗口的横向滚动一律 Disabled，因此模板以竖向为主，
+            仅在 Orientation=Horizontal 时翻转方向，避免出现"反着滚"的隐患。
+        -->
         <Style TargetType="ScrollBar">
-            <Setter Property="Width" Value="6"/>
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="Width" Value="5"/>
+            <Setter Property="MinWidth" Value="5"/>
             <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="Transparent">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True"
+                                   Minimum="{TemplateBinding Minimum}"
+                                   Maximum="{TemplateBinding Maximum}"
+                                   Value="{TemplateBinding Value}"
+                                   ViewportSize="{TemplateBinding ViewportSize}">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource MacScrollPageButton}"
+                                                  Command="ScrollBar.PageUpCommand"/>
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Style="{StaticResource MacScrollThumb}"/>
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource MacScrollPageButton}"
+                                                  Command="ScrollBar.PageDownCommand"/>
+                                </Track.IncreaseRepeatButton>
+                            </Track>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Orientation" Value="Horizontal">
+                                <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
             <Style.Triggers>
                 <Trigger Property="Orientation" Value="Horizontal">
-                    <Setter Property="Height" Value="6"/>
+                    <Setter Property="Height" Value="5"/>
+                    <Setter Property="MinHeight" Value="5"/>
                     <Setter Property="Width" Value="Auto"/>
+                    <Setter Property="MinWidth" Value="0"/>
                 </Trigger>
             </Style.Triggers>
         </Style>
@@ -144,7 +267,7 @@
                         <Border x:Name="Chrome" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="10" Padding="{TemplateBinding Padding}">
+                                CornerRadius="8" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -160,6 +283,11 @@
             </Setter>
         </Style>
 
+        <!--
+            内层任务卡片：半透明微白叠层（#14FFFFFF）比主底提亮一档，
+            加 1px 极细内框（#14FFFFFF）。悬停时叠层提到 #20FFFFFF，
+            不再靠亮色描边制造"选中感"，避免毛玻璃上出现廉价霓虹块。
+        -->
         <Style x:Key="TaskButton" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
@@ -169,12 +297,15 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Row" Background="{TemplateBinding Background}" CornerRadius="10" Padding="8,7">
+                        <Border x:Name="Row" Background="{StaticResource Glass.Card}"
+                                BorderBrush="{StaticResource Glass.CardStroke}"
+                                BorderThickness="1"
+                                CornerRadius="8" Padding="7,6">
                             <ContentPresenter/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Row" Property="Background" Value="#18FFFFFF"/>
+                                <Setter TargetName="Row" Property="Background" Value="{StaticResource Glass.CardHover}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -199,7 +330,7 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Disc" Property="Background" Value="#55E85D4C"/>
+                                <Setter TargetName="Disc" Property="Background" Value="#4DE85D4C"/>
                                 <Setter Property="Foreground" Value="#FFFFF6F4"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -265,6 +396,10 @@
               Completed：边框 #00F5D4，Blur 6→18、Opacity 0.35→0.85，1.8s；
               Running：边框 #38BDF8，2.4s 微呼吸，文案展示运行中数量。
             空闲态不启动任何动画。
+
+            圆角说明：窗口级圆角由 DWM 原生裁切（Win11 固定约 8px），
+            因此内层材质也统一收敛到 8px，避免出现"原生圆角小于 XAML 圆角"
+            而在四角露出未着色的玻璃尖角。
         -->
         <Grid x:Name="PillHost" Width="340" Height="34" Cursor="Hand"
               ToolTip="{Binding PillHint}"
@@ -272,7 +407,7 @@
               Visibility="{Binding VisualState, Converter={StaticResource StateVisibility}, ConverterParameter=Pill}">
 
             <!-- ① 外框发光呼吸：单一发光层，Color 由 code-behind 按状态设置（避免 Freezable 绑定失效） -->
-            <Border x:Name="PillChrome" CornerRadius="17" BorderThickness="1.5"
+            <Border x:Name="PillChrome" CornerRadius="8" BorderThickness="1.5"
                     IsHitTestVisible="False"
                     BorderBrush="{Binding PillStatusKind, Converter={StaticResource StatusBrush}}">
                 <Border.Effect>
@@ -282,7 +417,7 @@
             </Border>
 
             <!-- ② 扩散光环（位于胶囊外侧，随动画放大淡出） -->
-            <Border x:Name="PillHalo" CornerRadius="17" BorderThickness="2" Opacity="0"
+            <Border x:Name="PillHalo" CornerRadius="8" BorderThickness="2" Opacity="0"
                     IsHitTestVisible="False"
                     BorderBrush="{Binding PillStatusKind, Converter={StaticResource StatusBrush}, ConverterParameter=glow}"
                     RenderTransformOrigin="0.5,0.5">
@@ -292,21 +427,14 @@
             </Border>
 
             <!-- 胶囊主体 -->
-            <Border CornerRadius="17" BorderThickness="1"
+            <Border CornerRadius="8" BorderThickness="1"
                     BorderBrush="{Binding PillStatusKind, Converter={StaticResource StatusBrush}}">
                 <Grid>
-                    <!-- 底色：深色渐变打底 -->
-                    <Border CornerRadius="16">
-                        <Border.Background>
-                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                <GradientStop Color="#F21C2230" Offset="0"/>
-                                <GradientStop Color="#EE101218" Offset="1"/>
-                            </LinearGradientBrush>
-                        </Border.Background>
-                    </Border>
+                    <!-- 底色：玻璃 Tint 遮罩。降级模式下由 code-behind 换成高不透明实底。 -->
+                    <Border x:Name="PillTintLayer" CornerRadius="8" Background="{StaticResource Glass.Tint}"/>
 
                     <!-- ③ 状态色微光层：随呼吸在 0.08 ↔ 0.24 之间起伏 -->
-                    <Border x:Name="PillInnerGlow" CornerRadius="16" Opacity="0.08" IsHitTestVisible="False"
+                    <Border x:Name="PillInnerGlow" CornerRadius="8" Opacity="0.08" IsHitTestVisible="False"
                             Background="{Binding PillStatusKind, Converter={StaticResource StatusBrush}, ConverterParameter=glow}"/>
 
                     <Grid>
@@ -340,7 +468,14 @@
             </Border>
         </Grid>
 
-        <Border Width="340" MaxHeight="360" CornerRadius="18" BorderThickness="1" BorderBrush="#773DDCFF"
+        <!--
+            展开态面板：整块玻璃壳体。
+            外层 1px Rim Light（顶部 #38FFFFFF → 底部 #18FFFFFF）模拟苹果玻璃切面反光，
+            系统默认灰框已由 DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE 去掉。
+        -->
+        <Border x:Name="ExpandedShell" Width="340" MaxHeight="360" CornerRadius="8" BorderThickness="1"
+                BorderBrush="{StaticResource Glass.Rim}"
+                Background="{StaticResource Glass.Tint}"
                 Visibility="{Binding VisualState, Converter={StaticResource StateVisibility}, ConverterParameter=Expanded}">
             <Border.Style>
                 <Style TargetType="Border">
@@ -354,12 +489,6 @@
                     </Style.Triggers>
                 </Style>
             </Border.Style>
-            <Border.Background>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                    <GradientStop Color="#F51A1E2A" Offset="0"/>
-                    <GradientStop Color="#F0101218" Offset="1"/>
-                </LinearGradientBrush>
-            </Border.Background>
             <Grid>
             <DockPanel LastChildFill="True">
                 <Grid x:Name="ExpandedHeader" DockPanel.Dock="Top" Margin="6,2,4,8" Background="Transparent">
@@ -372,13 +501,15 @@
                             </Style.Triggers>
                         </Style>
                     </Grid.Style>
-                    <TextBlock Text="{Binding HeaderText}" Foreground="#FFF4F7FB" FontSize="13" FontWeight="SemiBold"
+                    <TextBlock Text="{Binding HeaderText}" Foreground="{StaticResource Glass.TextPrimary}" FontSize="13" FontWeight="SemiBold"
                                VerticalAlignment="Center"/>
                     <Button Content="{Binding ClearAllLabel}" HorizontalAlignment="Right" Style="{StaticResource GhostButton}"
                             Command="{Binding ClearAllCommand}"
                             Visibility="{Binding HasPendingTasks, Converter={StaticResource BoolVisibility}}"/>
                 </Grid>
-                <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                <!-- 右侧 3px 内边距：滚动条出现时与卡片、× 关闭按钮之间留出呼吸空间。 -->
+                <ScrollViewer MaxHeight="300" Padding="0,0,3,0"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               Visibility="{Binding HasPendingTasks, Converter={StaticResource BoolVisibility}}">
                     <ItemsControl ItemsSource="{Binding Tasks}">
                         <ItemsControl.ItemTemplate>
@@ -386,7 +517,7 @@
                                 <Grid Margin="0,1">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="32"/>
+                                        <ColumnDefinition Width="30"/>
                                     </Grid.ColumnDefinitions>
                                     <Button Grid.Column="0" Style="{StaticResource TaskButton}"
                                             Command="{Binding DataContext.SelectTaskCommand, RelativeSource={RelativeSource AncestorType=Window}}"
@@ -397,7 +528,7 @@
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
                                             <!-- 3px 指示条：#FF9F1C / #00F5D4 / #38BDF8。 -->
-                                            <Border Grid.Column="0" Width="3" CornerRadius="2" Margin="0,2,8,2"
+                                            <Border Grid.Column="0" Width="3" CornerRadius="1.5" Margin="0,2,8,2"
                                                     Background="{Binding Converter={StaticResource CardAccent}}"/>
                                             <StackPanel Grid.Column="1">
                                                 <Grid>
@@ -406,18 +537,22 @@
                                                         <ColumnDefinition Width="Auto"/>
                                                     </Grid.ColumnDefinitions>
                                                     <TextBlock Grid.Column="0" Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
-                                                               Foreground="#FFF7F9FC" TextTrimming="CharacterEllipsis"/>
+                                                               Foreground="{StaticResource Glass.TextPrimary}" TextTrimming="CharacterEllipsis"/>
                                                     <StackPanel Grid.Column="1" Orientation="Horizontal">
-                                                    <!-- 待确认角标：仅 action-required 卡片显示。高对比度琥珀底 + 亮橙文字。 -->
+                                                    <!--
+                                                        状态徽标：同色系 1px 细边 + 低不透明度底色。
+                                                        霓虹色块在毛玻璃上会显得廉价，这里把填充压到 #26，
+                                                        只留边框与文字承担辨识度。
+                                                    -->
                                                     <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="4"
-                                                            VerticalAlignment="Center" Background="#4DFF9F1C"
+                                                            VerticalAlignment="Center" Background="#26FF9F1C"
                                                             BorderBrush="#FFFF9F1C" BorderThickness="1"
                                                             Visibility="{Binding IsActionRequired, Converter={StaticResource BoolVisibility}}">
                                                         <TextBlock Text="{Binding DataContext.ActionRequiredBadge, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                    FontSize="9.5" FontWeight="SemiBold" Foreground="#FFFFD166"/>
                                                     </Border>
                                                     <Border Margin="6,0,0,0" Padding="5,0" CornerRadius="4"
-                                                            VerticalAlignment="Center" Background="#4D38BDF8"
+                                                            VerticalAlignment="Center" Background="#2638BDF8"
                                                             BorderBrush="#FF38BDF8" BorderThickness="1"
                                                             Visibility="{Binding IsRunning, Converter={StaticResource BoolVisibility}}">
                                                         <TextBlock Text="{Binding DataContext.RunningBadge, RelativeSource={RelativeSource AncestorType=Window}}"
@@ -426,7 +561,7 @@
                                                     </StackPanel>
                                                 </Grid>
                                                 <TextBlock Text="{Binding Converter={StaticResource CardSubtitle}}"
-                                                           FontSize="11" Foreground="#FFB7C0CE"
+                                                           FontSize="11" Foreground="{StaticResource Glass.TextSecondary}"
                                                            Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                                                 <Grid Margin="0,3,0,0">
                                                     <Grid.ColumnDefinitions>
@@ -438,7 +573,7 @@
                                                                FontSize="10.5" Margin="0,0,8,0">
                                                         <TextBlock.Style>
                                                             <Style TargetType="TextBlock">
-                                                                <Setter Property="Foreground" Value="#FF9AA6B8"/>
+                                                                <Setter Property="Foreground" Value="{StaticResource Glass.TextMuted}"/>
                                                                 <Style.Triggers>
                                                                     <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Running}">
                                                                         <Setter Property="Foreground" Value="#FF38BDF8"/>
@@ -461,7 +596,7 @@
                                                         </TextBlock.Style>
                                                     </TextBlock>
                                                     <TextBlock Text="{Binding Timestamp, Converter={StaticResource Timestamp}}"
-                                                               FontSize="10.5" Foreground="#FF8E99AB"/>
+                                                               FontSize="10.5" Foreground="{StaticResource Glass.TextMuted}"/>
                                                 </StackPanel>
                                                     <Border Grid.Column="1" Margin="8,0,0,0" Padding="6,1" CornerRadius="8"
                                                             VerticalAlignment="Center" BorderThickness="1"

@@ -102,6 +102,7 @@ public partial class MainWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
+        ApplyBackdrop();
         ApplyChrome();
         PlaceOnScreen();
         StartIdleBarAnimation();
@@ -117,6 +118,11 @@ public partial class MainWindow : Window
     protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
     {
         base.OnRenderSizeChanged(sizeInfo);
+
+        // 静息条(120×6)与胶囊(340×34)、展开面板的尺寸差极大，
+        // 原生圆角策略必须随尺寸重算，否则细条两端会被固定半径的圆弧切掉。
+        WindowBackdropHelper.RefreshCorners(this);
+
         if (_dragMoved)
         {
             return;
@@ -389,6 +395,43 @@ public partial class MainWindow : Window
         Activate();
         Focus();
         Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => _suppressCollapse = false));
+    }
+
+    /// <summary>
+    /// 接入原生 DWM 毛玻璃。必须在 HWND 就绪后调用（<see cref="OnSourceInitialized"/>）。
+    /// <para>
+    /// 按 <see cref="WindowBackdropHelper.UsesNativeBlur"/> 的结果切换两层材质：
+    /// 拿到模糊时用 72% 半透 Tint 让桌面/网页透上来；降级时换成 94% 实底，
+    /// 保证白底文档前不会出现"黑字透上来糊成一片"。
+    /// </para>
+    /// </summary>
+    private void ApplyBackdrop()
+    {
+        var usesBlur = WindowBackdropHelper.Apply(this);
+        ApplyGlassTint(usesBlur);
+    }
+
+    /// <summary>
+    /// 切换 Tint 遮罩画刷。玻璃态与降级态用的是同一块 <see cref="Border"/>，
+    /// 只换画刷，不动布局，因此切换不会引起任何尺寸抖动。
+    /// </summary>
+    private void ApplyGlassTint(bool usesBlur)
+    {
+        var key = usesBlur ? "Glass.Tint" : "Glass.TintFallback";
+        if (TryFindResource(key) is not Brush tint)
+        {
+            return;
+        }
+
+        if (PillTintLayer is not null)
+        {
+            PillTintLayer.Background = tint;
+        }
+
+        if (ExpandedShell is not null)
+        {
+            ExpandedShell.Background = tint;
+        }
     }
 
     private void ApplyChrome()

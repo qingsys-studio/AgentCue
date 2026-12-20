@@ -28,6 +28,7 @@ internal sealed class CollectorHostService : IAsyncDisposable
 
     private readonly TaskQueueEngine _engine;
     private readonly List<IAgentCollector> _collectors;
+    private readonly HttpHookCollector _httpHook;
     private readonly WindowsNotificationCollector _notification;
     private readonly bool _diagnostics;
     private readonly string _openCodePermissionTitle;
@@ -63,15 +64,22 @@ internal sealed class CollectorHostService : IAsyncDisposable
                 feed,
                 hostLocator: locator,
                 confirmedResumeSubtitle: confirmedResumeSubtitle);
+        _httpHook = new HttpHookCollector(rules, browserPairingPrompt);
         _collectors =
         [
-            new HttpHookCollector(rules, browserPairingPrompt),
+            _httpHook,
             _notification
         ];
         foreach (var collector in _collectors)
         {
             collector.EventProduced += OnEventProduced;
         }
+    }
+
+    /// <summary>向指定浏览器扩展实例派发精确切标签页指令。</summary>
+    public bool TryDispatchBrowserFocus(string clientId, int tabId, int? windowId)
+    {
+        return _httpHook.TryDispatchBrowserFocus(clientId, tabId, windowId);
     }
 
     public string NotificationEngine => _notification.EngineName;

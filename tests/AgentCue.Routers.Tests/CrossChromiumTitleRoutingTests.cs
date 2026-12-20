@@ -307,6 +307,64 @@ public class CrossChromiumTitleRoutingTests
         Assert.DoesNotContain("fallback-apphint", line, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task ExtensionFocusDispatch_SwitchesTabAndReEnumeratesWindowTitle_HitsBitBrowser()
+    {
+        var switched = false;
+        IntPtr activatedHwnd = IntPtr.Zero;
+        var logs = new List<string>();
+        var activator = new WorkspaceWindowActivator(
+            enumerateWindows: () =>
+            [
+                new DesktopWindow(ChromeHwnd, "ChatGPT - Google Chrome", "chrome", 552),
+                new DesktopWindow(
+                    GeminiBitBrowserHwnd,
+                    switched
+                        ? "多智能体灵动岛-12-06 - Google Gemini - 比特浏览器"
+                        : "新标签页 - 比特浏览器",
+                    "BitBrowser",
+                    5080)
+            ],
+            activate: hwnd =>
+            {
+                activatedHwnd = hwnd;
+                return true;
+            },
+            log: logs.Add,
+            dispatchBrowserFocus: (clientId, tabId, windowId) =>
+            {
+                if (clientId == "bit-env-1" && tabId == 142 && windowId == 88)
+                {
+                    switched = true;
+                    return true;
+                }
+
+                return false;
+            });
+
+        var payload = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["workspacePath"] = "",
+            ["windowHint"] = "多智能体灵动岛-12-06 - Google Gemini",
+            ["tabTitle"] = "多智能体灵动岛-12-06 - Google Gemini",
+            ["tabDomain"] = "gemini.google.com",
+            ["sourceId"] = "gemini",
+            ["appHint"] = "browser",
+            ["clientId"] = "bit-env-1",
+            ["tabId"] = "142",
+            ["windowId"] = "88"
+        };
+
+        var ok = await activator.ActivateAsync(payload, CancellationToken.None);
+
+        Assert.True(ok);
+        Assert.True(switched);
+        Assert.Equal(GeminiBitBrowserHwnd, activatedHwnd);
+        Assert.Contains(logs, line =>
+            line.Contains("extFocus=1", StringComparison.Ordinal)
+            && line.Contains("target=BitBrowser", StringComparison.Ordinal));
+    }
+
     private sealed class StubTabSwitcher(IntPtr matchingHwnd) : IBrowserTabSwitcher
     {
         public Task<bool> TrySwitchTabAsync(

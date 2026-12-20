@@ -15,6 +15,19 @@
   'use strict';
 
   var CHANNEL = '__agentcue_bridge__';
+  var CONTENT_GUARD = '__agentcueContentInstalled__';
+  if (window[CONTENT_GUARD]) {
+    // 扩展重载后会通过 scripting.executeScript 重新注入新版 content.js；
+    // 先清理旧实例的定时器，再由新实例接管。
+    try {
+      if (typeof window.__agentcueContentCleanup__ === 'function') {
+        window.__agentcueContentCleanup__();
+      }
+    } catch (e) {
+      /* 静默 */
+    }
+  }
+  window[CONTENT_GUARD] = true;
 
   // DOM 兜底通道的节流与防抖。
   var DOM_RUNNING_THROTTLE_MS = 5000;
@@ -123,7 +136,7 @@
     // DOM 停止按钮至少连续存在 1s 才发 running，过滤刷新页面时一闪而过的进度条。
     var DOM_MIN_RUNNING_MS = 1000;
 
-    setInterval(function () {
+    var timerId = setInterval(function () {
       var generating = false;
       try {
         generating = !!document.querySelector(cfg.running);
@@ -178,5 +191,9 @@
         }
       }
     }, POLL_INTERVAL_MS);
+
+    window.__agentcueContentCleanup__ = function () {
+      clearInterval(timerId);
+    };
   }
 })();

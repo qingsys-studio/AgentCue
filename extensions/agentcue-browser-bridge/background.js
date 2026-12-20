@@ -53,7 +53,21 @@ async function recordCapture(entry) {
 // ── 配置读写 ────────────────────────────────────────────────────
 
 async function loadConfig() {
-  return chrome.storage.local.get({ port: DEFAULT_PORT, token: '', envLabel: '' });
+  return chrome.storage.local.get({ port: DEFAULT_PORT, token: '', envLabel: '', clientId: '' });
+}
+
+/** 每个浏览器环境持久化唯一 clientId，用于精确区分普通 Chrome 与比特浏览器多环境。 */
+async function ensureClientId() {
+  const stored = await chrome.storage.local.get({ clientId: '' });
+  if (stored.clientId && typeof stored.clientId === 'string') {
+    return stored.clientId;
+  }
+
+  const generated = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+    ? crypto.randomUUID()
+    : ('ext-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
+  await chrome.storage.local.set({ clientId: generated });
+  return generated;
 }
 
 async function saveToken(token) {
@@ -125,6 +139,9 @@ function buildPayload(opts) {
       tabTitle: opts.pageTitle || '',
       tabDomain: domain,
       appHint: APP_HINT,
+      ...(opts.clientId ? { clientId: opts.clientId } : {}),
+      ...(typeof opts.tabId === 'number' && opts.tabId >= 0 ? { tabId: String(opts.tabId) } : {}),
+      ...(typeof opts.windowId === 'number' && opts.windowId >= 0 ? { windowId: String(opts.windowId) } : {}),
       ...(opts.envLabel ? { envLabel: opts.envLabel } : {}),
       // 通道同时写进 RoutePayload，路由层与日志都能读到。
       channel: opts.channel || 'unknown'
@@ -209,6 +226,7 @@ async function pairWithAgentCue() {
     }
 
     await saveToken(data.token);
+    ensureFocusLoop();
     return { ok: true };
   } catch (e) {
     return { ok: false, reason: 'offline' };
@@ -294,6 +312,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 /** 生成状态事件：running 做节流，completed 必推。 */
 async function handleGeneration(message, sender) {
   const tabId = sender && sender.tab ? sender.tab.id : -1;
+  const windowId = sender && sender.tab ? sender.tab.windowId : -1;
   const isRunning = message.kind === 'running';
   const domain = domainOf(message.url || (sender.tab ? sender.tab.url : ''));
   const channel = message.channel || 'network';
@@ -312,6 +331,8 @@ async function handleGeneration(message, sender) {
   }
 
   const config = await loadConfig();
+  const clientId = await ensureClientId();
+  ensureFocusLoop();
   const pageTitle = message.title || '';
   // 标题带环境备注，便于比特浏览器多环境区分（备注为空时只用网页标题）。
   const title = config.envLabel
@@ -325,8 +346,10 @@ async function handleGeneration(message, sender) {
       title,
       pageTitle,
       envLabel: config.envLabel || '',
+      clientId,
       url: message.url || (sender.tab ? sender.tab.url : ''),
       tabId,
+      windowId,
       channel
     })
   );
@@ -342,7 +365,10 @@ async function handleGeneration(message, sender) {
 /** 网页通知钩子事件：统一按 completed 推送（通知意味着"这件事结束了"）。 */
 async function handleNotification(message, sender) {
   const tabId = sender && sender.tab ? sender.tab.id : -1;
+  const windowId = sender && sender.tab ? sender.tab.windowId : -1;
   const config = await loadConfig();
+  const clientId = await ensureClientId();
+  ensureFocusLoop();
 
   const pageTitle = message.title || (sender.tab ? sender.tab.title : '') || '';
   const title = config.envLabel
@@ -356,8 +382,10 @@ async function handleNotification(message, sender) {
       title,
       pageTitle,
       envLabel: config.envLabel || '',
+      clientId,
       url: sender.tab ? sender.tab.url : '',
       tabId,
+      windowId,
       channel: message.channel || 'notification'
     })
   );
@@ -369,3 +397,150 @@ async function handleNotification(message, sender) {
     status: result.code > 0 ? String(result.code) : result.status
   });
 }
+
+// ── 接收桌面端精确切标签页指令（长轮询） ────────────────────────
+
+let focusLoopRunning = false;
+
+function ensureFocusLoop() {
+  if (focusLoopRunning) {
+    return;
+  }
+
+  focusLoopRunning = true;
+  runFocusLoop().finally(() => {
+    focusLoopRunning = false;
+  });
+}
+
+async function runFocusLoop() {
+  while (true) {
+    const config = await loadConfig();
+    if (!config.token) {
+      // 未配对时不空转；配对成功或事件上报时会再次唤醒。
+      return;
+    }
+
+    const port = Number(config.port) || DEFAULT_PORT;
+    const clientId = await ensureClientId();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${port}/api/focus-wait?clientId=${encodeURIComponent(clientId)}`,
+        {
+          method: 'GET',
+          headers: { 'X-AgentCue-Token': config.token },
+          signal: controller.signal
+        }
+      );
+
+      if (response.status === 401) {
+        await clearToken();
+        return;
+      }
+
+      if (response.status === 200) {
+        const data = await response.json().catch(() => null);
+        if (data && typeof data.tabId === 'number' && data.tabId >= 0) {
+          await focusBrowserTab(data.tabId, data.windowId);
+        }
+        continue;
+      }
+
+      if (response.status === 204) {
+        continue;
+      }
+
+      await delay(3000);
+    } catch (e) {
+      // AgentCue 未运行或网络超时：退避 4 秒静默重试。
+      await delay(4000);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+async function focusBrowserTab(tabId, windowId) {
+  try {
+    let targetWindowId = typeof windowId === 'number' && windowId >= 0 ? windowId : -1;
+    if (targetWindowId < 0) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (tab && typeof tab.windowId === 'number') {
+        targetWindowId = tab.windowId;
+      }
+    }
+
+    if (targetWindowId >= 0) {
+      await chrome.windows.update(targetWindowId, { focused: true }).catch(() => {});
+    }
+
+    await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+  } catch (e) {
+    /* 目标标签页已关闭时静默忽略 */
+  }
+}
+
+function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// 扩展安装/更新/重载后，自动向已打开的 AI 标签页重新注入 content.js，
+// 避免旧标签页因 "Extension context invalidated" 静默断联而必须手动 F5。
+const REJECT_REINJECT_SCHEMES = ['chrome://', 'edge://', 'about:', 'chrome-extension://', 'devtools://'];
+const AI_HOSTS = [
+  'gemini.google.com',
+  'chatgpt.com',
+  'chat.openai.com',
+  'claude.ai',
+  'chat.deepseek.com',
+  'grok.com',
+  'x.com',
+  'kimi.moonshot.cn',
+  'tongyi.aliyun.com',
+  'www.doubao.com'
+];
+
+async function reinjectOpenAiTabs() {
+  try {
+    if (!chrome.tabs || !chrome.scripting) {
+      return;
+    }
+
+    const tabs = await chrome.tabs.query({});
+    for (const tab of tabs) {
+      if (!tab || typeof tab.id !== 'number' || !tab.url) {
+        continue;
+      }
+
+      if (REJECT_REINJECT_SCHEMES.some(prefix => tab.url.startsWith(prefix))) {
+        continue;
+      }
+
+      const host = domainOf(tab.url).toLowerCase();
+      const isAi = AI_HOSTS.some(h => host === h || host.endsWith('.' + h));
+      if (!isAi) {
+        continue;
+      }
+
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id, allFrames: false },
+        files: ['content.js']
+      }).catch(() => {});
+    }
+  } catch (e) {
+    /* 静默 */
+  }
+}
+
+if (chrome.runtime && chrome.runtime.onInstalled) {
+  chrome.runtime.onInstalled.addListener(() => {
+    reinjectOpenAiTabs();
+    ensureFocusLoop();
+  });
+}
+
+// Service Worker 启动/唤醒时若已配对，立即挂起长轮询等待精确跳转指令。
+ensureFocusLoop();

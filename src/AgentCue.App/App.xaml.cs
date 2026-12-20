@@ -180,7 +180,9 @@ public partial class App : Application
                 new HwndWindowActivator(log: routerLog),
                 new WorkspaceWindowActivator(
                     log: routerLog,
-                    tabSwitcher: tabSwitcher),
+                    tabSwitcher: tabSwitcher,
+                    dispatchBrowserFocus: (clientId, tabId, windowId) =>
+                        _host?.TryDispatchBrowserFocus(clientId, tabId, windowId) ?? false),
                 new AppWindowActivator(
                     tabSwitcher: tabSwitcher,
                     log: routerLog ?? (_ => { })),

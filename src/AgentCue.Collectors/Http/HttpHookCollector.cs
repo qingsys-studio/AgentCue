@@ -36,6 +36,59 @@ public sealed class HttpHookCollector : IAgentCollector
 
     private readonly SemaphoreSlim _pairGate = new(1, 1);
 
+    /// <summary>扩展精确切标签页指令：长轮询等待者与短暂重连缓存。</summary>
+    private readonly object _focusLock = new();
+    private readonly Dictionary<string, TaskCompletionSource<BrowserFocusTarget?>> _focusWaiters = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (BrowserFocusTarget Target, DateTimeOffset ExpiresAt)> _pendingFocus = new(StringComparer.Ordinal);
+
+    /// <summary>单次 /api/focus-wait 长轮询挂起上限（秒）。</summary>
+    internal TimeSpan FocusWaitTimeout { get; set; } = TimeSpan.FromSeconds(20);
+
+    public readonly record struct BrowserFocusTarget(string ClientId, int TabId, int? WindowId);
+
+    /// <summary>
+    /// 向指定浏览器扩展实例派发精确切标签页指令。
+    /// 返回 <c>true</c> 表示该扩展当前在线并已即时唤醒；返回 <c>false</c> 表示暂存 4 秒等待其重连。
+    /// </summary>
+    public bool TryDispatchBrowserFocus(string clientId, int tabId, int? windowId)
+    {
+        if (string.IsNullOrWhiteSpace(clientId) || tabId < 0)
+        {
+            return false;
+        }
+
+        var key = clientId.Trim();
+        var target = new BrowserFocusTarget(key, tabId, windowId);
+        TaskCompletionSource<BrowserFocusTarget?>? waiter = null;
+        lock (_focusLock)
+        {
+            if (_focusWaiters.Remove(key, out waiter))
+            {
+                _pendingFocus.Remove(key);
+            }
+            else
+            {
+                _pendingFocus[key] = (target, DateTimeOffset.UtcNow.AddSeconds(4));
+            }
+        }
+
+        if (waiter is not null)
+        {
+            var delivered = waiter.TrySetResult(target);
+            DiagnosticLog.Write(
+                "focus",
+                "dispatch=immediate clientId=" + key + " tabId=" + tabId.ToString(CultureInfo.InvariantCulture) + " delivered=" + (delivered ? "1" : "0"),
+                _diagnostics);
+            return delivered;
+        }
+
+        DiagnosticLog.Write(
+            "focus",
+            "dispatch=queued clientId=" + key + " tabId=" + tabId.ToString(CultureInfo.InvariantCulture),
+            _diagnostics);
+        return false;
+    }
+
     public HttpHookCollector(RulesConfig config, IBrowserPairingPrompt? pairingPrompt = null)
     {
         ArgumentNullException.ThrowIfNull(config);
@@ -81,6 +134,7 @@ public sealed class HttpHookCollector : IAgentCollector
         try
         {
             _cts?.Cancel();
+            ReleaseAllFocusWaiters();
             _listener?.Stop();
             loop = _loop;
             _loop = null;
@@ -138,17 +192,29 @@ public sealed class HttpHookCollector : IAgentCollector
         {
             try
             {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                readTimeout.CancelAfter(TimeSpan.FromSeconds(5));
                 using var stream = client.GetStream();
-                var request = await ReadRequestAsync(stream, timeout.Token).ConfigureAwait(false);
+                var request = await ReadRequestAsync(stream, readTimeout.Token).ConfigureAwait(false);
                 if (request is null)
                 {
                     return;
                 }
 
-                var response = Handle(request);
-                await WriteResponseAsync(stream, response, timeout.Token).ConfigureAwait(false);
+                HttpResponse response;
+                if (request.Method.Equals("GET", StringComparison.Ordinal)
+                    && request.Path.Equals("/api/focus-wait", StringComparison.Ordinal))
+                {
+                    response = await HandleFocusWaitAsync(request, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    response = Handle(request);
+                }
+
+                using var writeTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                writeTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+                await WriteResponseAsync(stream, response, writeTimeout.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -371,6 +437,133 @@ public sealed class HttpHookCollector : IAgentCollector
     }
 
     /// <summary>读取请求的 <c>Origin</c> 头（缺失返回 <c>null</c>）。</summary>
+    private async Task<HttpResponse> HandleFocusWaitAsync(HttpRequest request, CancellationToken ct)
+    {
+        var origin = ReadOrigin(request);
+        var extensionOrigin = IsExtensionOrigin(origin) ? origin : null;
+        var cors = extensionOrigin is null ? null : PreflightHeaders(extensionOrigin);
+
+        if (!request.Headers.TryGetValue("X-AgentCue-Token", out var token) || !TokenEquals(_authToken, token))
+        {
+            return Json(401, "Unauthorized", """{"status":"unauthorized"}""", cors);
+        }
+
+        var clientId = ReadQueryParameter(request.RawTarget, "clientId");
+        if (string.IsNullOrWhiteSpace(clientId))
+        {
+            return Json(400, "Bad Request", """{"status":"missing_client_id"}""", cors);
+        }
+
+        var key = clientId.Trim();
+        TaskCompletionSource<BrowserFocusTarget?>? waiter = null;
+        BrowserFocusTarget? immediate = null;
+        TaskCompletionSource<BrowserFocusTarget?>? replaced = null;
+
+        lock (_focusLock)
+        {
+            if (_pendingFocus.TryGetValue(key, out var pending))
+            {
+                _pendingFocus.Remove(key);
+                if (pending.ExpiresAt >= DateTimeOffset.UtcNow)
+                {
+                    immediate = pending.Target;
+                }
+            }
+
+            if (immediate is null)
+            {
+                if (_focusWaiters.TryGetValue(key, out replaced))
+                {
+                    _focusWaiters.Remove(key);
+                }
+
+                waiter = new TaskCompletionSource<BrowserFocusTarget?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _focusWaiters[key] = waiter;
+            }
+        }
+
+        replaced?.TrySetResult(null);
+
+        if (immediate is { } hit)
+        {
+            return FocusTargetResponse(hit, cors);
+        }
+
+        try
+        {
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            waitCts.CancelAfter(FocusWaitTimeout);
+            using var reg = waitCts.Token.Register(() => waiter!.TrySetResult(null));
+            var result = await waiter!.Task.ConfigureAwait(false);
+            if (result is { } target)
+            {
+                return FocusTargetResponse(target, cors);
+            }
+
+            return Json(200, "OK", """{"status":"idle"}""", cors);
+        }
+        finally
+        {
+            lock (_focusLock)
+            {
+                if (_focusWaiters.TryGetValue(key, out var current) && ReferenceEquals(current, waiter))
+                {
+                    _focusWaiters.Remove(key);
+                }
+            }
+        }
+    }
+
+    private void ReleaseAllFocusWaiters()
+    {
+        List<TaskCompletionSource<BrowserFocusTarget?>> waiters;
+        lock (_focusLock)
+        {
+            waiters = new List<TaskCompletionSource<BrowserFocusTarget?>>(_focusWaiters.Values);
+            _focusWaiters.Clear();
+            _pendingFocus.Clear();
+        }
+
+        foreach (var waiter in waiters)
+        {
+            waiter.TrySetResult(null);
+        }
+    }
+
+    private static HttpResponse FocusTargetResponse(BrowserFocusTarget target, Dictionary<string, string>? cors)
+    {
+        var windowPart = target.WindowId is int wid && wid >= 0
+            ? ",\"windowId\":" + wid.ToString(CultureInfo.InvariantCulture)
+            : string.Empty;
+        var body = "{\"tabId\":" + target.TabId.ToString(CultureInfo.InvariantCulture) + windowPart + "}";
+        return Json(200, "OK", body, cors);
+    }
+
+    private static string? ReadQueryParameter(string rawTarget, string key)
+    {
+        var queryStart = rawTarget.IndexOf('?');
+        if (queryStart < 0 || queryStart + 1 >= rawTarget.Length)
+        {
+            return null;
+        }
+
+        var query = rawTarget[(queryStart + 1)..];
+        foreach (var segment in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = segment.IndexOf('=');
+            var name = eq >= 0 ? segment[..eq] : segment;
+            if (!name.Equals(key, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var value = eq >= 0 ? segment[(eq + 1)..] : string.Empty;
+            return Uri.UnescapeDataString(value);
+        }
+
+        return null;
+    }
+
     private static string? ReadOrigin(HttpRequest request)
     {
         return request.Headers.TryGetValue("Origin", out var value) && !string.IsNullOrWhiteSpace(value)
@@ -573,12 +766,12 @@ public sealed class HttpHookCollector : IAgentCollector
 
         if (contentLength < 0)
         {
-            return new HttpRequest(parts[0], NormalizePath(parts[1]), headers, Array.Empty<byte>());
+            return new HttpRequest(parts[0], NormalizePath(parts[1]), parts[1], headers, Array.Empty<byte>());
         }
 
         if (contentLength > MaxBodyBytes)
         {
-            return new HttpRequest(parts[0], NormalizePath(parts[1]), headers, Array.Empty<byte>(), Oversized: true);
+            return new HttpRequest(parts[0], NormalizePath(parts[1]), parts[1], headers, Array.Empty<byte>(), Oversized: true);
         }
 
         var body = new byte[contentLength];
@@ -606,7 +799,7 @@ public sealed class HttpHookCollector : IAgentCollector
             return null;
         }
 
-        return new HttpRequest(parts[0], NormalizePath(parts[1]), headers, body);
+        return new HttpRequest(parts[0], NormalizePath(parts[1]), parts[1], headers, body);
     }
 
     private static int IndexOfHeaderEnd(MemoryStream buffer)
@@ -670,7 +863,7 @@ public sealed class HttpHookCollector : IAgentCollector
         return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["Access-Control-Allow-Origin"] = extensionOrigin,
-            ["Access-Control-Allow-Methods"] = "POST, OPTIONS",
+            ["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS",
             ["Access-Control-Allow-Headers"] = "Content-Type, X-AgentCue-Token",
             ["Access-Control-Max-Age"] = "86400",
             ["Vary"] = "Origin"
@@ -701,7 +894,7 @@ public sealed class HttpHookCollector : IAgentCollector
         public string? Kind { get; set; }
     }
 
-    private sealed record HttpRequest(string Method, string Path, Dictionary<string, string> Headers, byte[] Body, bool Oversized = false);
+    private sealed record HttpRequest(string Method, string Path, string RawTarget, Dictionary<string, string> Headers, byte[] Body, bool Oversized = false);
 
     private sealed record HttpResponse(int StatusCode, string Reason, string Body)
     {

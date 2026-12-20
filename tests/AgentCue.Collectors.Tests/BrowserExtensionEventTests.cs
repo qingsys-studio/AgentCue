@@ -228,6 +228,45 @@ public class BrowserExtensionEventTests
         }
     }
 
+    [Fact]
+    public async Task FocusWait_ReceivesDispatchedTabIdAndWindowId_AndRejectsUnauthorized()
+    {
+        var collector = new HttpHookCollector(Config());
+        await collector.StartAsync(CancellationToken.None);
+        try
+        {
+            using var http = NewClient(collector.BoundPort);
+
+            // 未授权必须返回 401。
+            var unauthorized = new HttpRequestMessage(HttpMethod.Get, "/api/focus-wait?clientId=bit-env-1");
+            unauthorized.Headers.TryAddWithoutValidation("Origin", "chrome-extension://abcdefghijklmnop");
+            unauthorized.Headers.TryAddWithoutValidation("X-AgentCue-Token", "wrong-token");
+            var denied = await http.SendAsync(unauthorized);
+            Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+
+            // 挂起长轮询等待指令。
+            var waitReq = new HttpRequestMessage(HttpMethod.Get, "/api/focus-wait?clientId=bit-env-1");
+            waitReq.Headers.TryAddWithoutValidation("Origin", "chrome-extension://abcdefghijklmnop");
+            waitReq.Headers.TryAddWithoutValidation("X-AgentCue-Token", Token);
+            var waitTask = http.SendAsync(waitReq);
+
+            // 稍等让连接挂上，随后派发精确切标签指令。
+            await Task.Delay(50);
+            var dispatched = collector.TryDispatchBrowserFocus("bit-env-1", 142, 88);
+            Assert.True(dispatched);
+
+            var response = await waitTask;
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.Contains("\"tabId\":142", body, StringComparison.Ordinal);
+            Assert.Contains("\"windowId\":88", body, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await collector.StopAsync(CancellationToken.None);
+        }
+    }
+
     private static HttpClient NewClient(int port)
     {
         var http = new HttpClient

@@ -66,13 +66,15 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
     private readonly Action<string> _log;
     private readonly IBrowserTabSwitcher? _tabSwitcher;
     private readonly TimeSpan _tabSwitchTimeout;
+    private readonly Func<string, int, int?, bool>? _dispatchBrowserFocus;
 
     public WorkspaceWindowActivator(
         Func<IReadOnlyList<DesktopWindow>>? enumerateWindows = null,
         Func<IntPtr, bool>? activate = null,
         Action<string>? log = null,
         IBrowserTabSwitcher? tabSwitcher = null,
-        TimeSpan? tabSwitchTimeout = null)
+        TimeSpan? tabSwitchTimeout = null,
+        Func<string, int, int?, bool>? dispatchBrowserFocus = null)
     {
         _enumerateWindows = enumerateWindows ?? EnumerateRealWindows;
         _activate = activate ?? Win32Native.TryRestoreAndForeground;
@@ -83,6 +85,7 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
         _tabSwitchTimeout = tabSwitchTimeout is { } custom && custom > TimeSpan.Zero
             ? custom
             : AppWindowActivator.DefaultTabSwitchTimeout;
+        _dispatchBrowserFocus = dispatchBrowserFocus;
     }
 
     private static readonly Action<string> NoOpLog = _ => { };
@@ -100,14 +103,44 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
         var windows = _enumerateWindows();
         var payloadRoute = Read(payload, "routeType") ?? Read(payload, "RouteType");
         var isBrowserBranch = IsBrowserWorkspacePayload(payload, payloadRoute);
+
+        // 第 0 级（扩展原生精确切标签）：若载荷携带 clientId + tabId，立刻通过本地长轮询
+        // 通知对应浏览器扩展调用 chrome.tabs.update(tabId, { active: true })。
+        var extFocused = false;
+        if (isBrowserBranch && TryDispatchExtensionFocus(payload))
+        {
+            extFocused = true;
+        }
+
         var hwnd = SelectWindow(windows, payload, payloadRoute);
         var rule = LastHitRule;
-        var tabSwitched = false;
+        var tabSwitched = extFocused;
 
-        // 第 2 级（后台标签页定位）：浏览器路由下若窗口标题没精确命中（常见于用户在比特浏览器中
-        // 切去了同一窗口的其他标签页），用 UIA 扫描所有 Chromium 候选窗口的标签栏，
-        // 找到包含目标 tabTitle/tabDomain 的窗口并切回该标签页，再置顶激活。
+        // 扩展已切标签但首次枚举时窗口标题尚未刷新：短等 50ms 后重新枚举一次，
+        // 此时目标浏览器窗口标题已变为该标签页标题，Win32 即可精准置顶突破前台锁。
+        if (extFocused && IsFallbackBrowserRule(rule))
+        {
+            try
+            {
+                await Task.Delay(50, ct).ConfigureAwait(false);
+                var refreshed = _enumerateWindows();
+                var reselected = SelectWindow(refreshed, payload, payloadRoute);
+                if (reselected != IntPtr.Zero && !IsFallbackBrowserRule(LastHitRule))
+                {
+                    windows = refreshed;
+                    hwnd = reselected;
+                    rule = "ext-tab+" + LastHitRule;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // 取消时不阻断已触发的扩展聚焦。
+            }
+        }
+
+        // 第 2 级（后台标签页 UIA 兜底）：仅在扩展未在线或仍未命中标题时扫描 UIA 标签栏。
         if (isBrowserBranch
+            && !extFocused
             && _tabSwitcher is not null
             && IsFallbackBrowserRule(rule))
         {
@@ -122,13 +155,49 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
 
         if (hwnd == IntPtr.Zero)
         {
-            LogRoute(windows, payload, payloadRoute, isBrowserBranch, rule, IntPtr.Zero, activated: false, tabSwitched: false);
+            LogRoute(windows, payload, payloadRoute, isBrowserBranch, extFocused ? "ext-tab-only" : rule, IntPtr.Zero, activated: extFocused, tabSwitched, extFocused);
+            return extFocused;
+        }
+
+        var activated = _activate(hwnd) || extFocused;
+        LogRoute(windows, payload, payloadRoute, isBrowserBranch, rule, hwnd, activated, tabSwitched, extFocused);
+        return activated;
+    }
+
+    private bool TryDispatchExtensionFocus(IReadOnlyDictionary<string, string> payload)
+    {
+        if (_dispatchBrowserFocus is null)
+        {
             return false;
         }
 
-        var activated = _activate(hwnd);
-        LogRoute(windows, payload, payloadRoute, isBrowserBranch, rule, hwnd, activated, tabSwitched);
-        return activated;
+        var clientId = Read(payload, "clientId");
+        var tabIdText = Read(payload, "tabId");
+        if (string.IsNullOrWhiteSpace(clientId)
+            || string.IsNullOrWhiteSpace(tabIdText)
+            || !int.TryParse(tabIdText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var tabId)
+            || tabId < 0)
+        {
+            return false;
+        }
+
+        int? windowId = null;
+        var windowIdText = Read(payload, "windowId");
+        if (!string.IsNullOrWhiteSpace(windowIdText)
+            && int.TryParse(windowIdText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedWindowId)
+            && parsedWindowId >= 0)
+        {
+            windowId = parsedWindowId;
+        }
+
+        try
+        {
+            return _dispatchBrowserFocus(clientId.Trim(), tabId, windowId);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private static bool IsFallbackBrowserRule(string rule)
@@ -244,7 +313,8 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
         string rule,
         IntPtr hwnd,
         bool activated,
-        bool tabSwitched)
+        bool tabSwitched,
+        bool extFocused)
     {
         try
         {
@@ -285,6 +355,7 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
                 + " rule=" + rule
                 + " hwnd=0x" + hwnd.ToInt64().ToString("X", CultureInfo.InvariantCulture)
                 + " target=" + targetName
+                + " extFocus=" + (extFocused ? "1" : "0")
                 + " tabSwitched=" + (tabSwitched ? "1" : "0")
                 + " activated=" + (activated ? "1" : "0"));
         }

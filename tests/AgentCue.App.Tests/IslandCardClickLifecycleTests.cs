@@ -69,6 +69,66 @@ public class IslandCardClickLifecycleTests
         Assert.Contains(harness.ViewModel.Tasks, item => item.EventId == "card-1");
     }
 
+    [Fact]
+    public async Task HeartbeatUpdate_SyncsTasksInPlace_WithoutResettingCollection_AndAllowsDismiss()
+    {
+        var engine = new TaskQueueEngine(new MemoryStore(), TimeSpan.FromHours(1));
+        var localization = new LocalizationService("zh-CN", regionHint: () => "zh-CN");
+        var viewModel = new IslandViewModel(engine, Dispatcher.CurrentDispatcher, localization: localization);
+        var t0 = new DateTimeOffset(2026, 12, 20, 9, 0, 0, TimeSpan.Zero);
+
+        await engine.EnqueueEventAsync(new AgentTaskEvent(
+            "running-1",
+            "claude",
+            "ctx-claude",
+            "demo-repo",
+            null,
+            AgentTaskState.Running,
+            t0,
+            "hwnd",
+            new Dictionary<string, string> { ["sourceId"] = "claude", ["hwnd"] = "999999" },
+            AgentTaskKind.Running));
+        await engine.EnqueueEventAsync(new AgentTaskEvent(
+            "running-2",
+            "cursor",
+            "ctx-cursor",
+            "026-AgentCue",
+            null,
+            AgentTaskState.Running,
+            t0.AddSeconds(1),
+            "workspace",
+            new Dictionary<string, string> { ["sourceId"] = "cursor", ["workspacePath"] = @"E:\work\026-AgentCue" },
+            AgentTaskKind.Running));
+
+        var actions = new List<System.Collections.Specialized.NotifyCollectionChangedAction>();
+        viewModel.Tasks.CollectionChanged += (_, args) => actions.Add(args.Action);
+
+        // 另一张卡片持续心跳刷新时，不应触发 Clear()/Reset 销毁整棵卡片控件树。
+        await engine.EnqueueEventAsync(new AgentTaskEvent(
+            "running-2-hb",
+            "cursor",
+            "ctx-cursor",
+            "026-AgentCue",
+            "工具调用: Shell",
+            AgentTaskState.Running,
+            t0.AddSeconds(2),
+            "workspace",
+            new Dictionary<string, string>
+            {
+                ["sourceId"] = "cursor",
+                ["workspacePath"] = @"E:\work\026-AgentCue",
+                [AgentTaskEvent.ToolActionKey] = "工具调用: Shell"
+            },
+            AgentTaskKind.Running));
+
+        Assert.DoesNotContain(System.Collections.Specialized.NotifyCollectionChangedAction.Reset, actions);
+        Assert.Equal(2, viewModel.Tasks.Count);
+
+        await viewModel.DismissTaskAsync("running-1");
+        Assert.DoesNotContain(viewModel.Tasks, item => item.EventId == "running-1");
+        Assert.DoesNotContain(engine.GetSnapshot(), item => item.EventId == "running-1");
+    }
+
     private static async Task<Harness> ClickAsync(string kind, bool activateSucceeds)
     {
         var engine = new TaskQueueEngine(new MemoryStore(), TimeSpan.FromHours(1));

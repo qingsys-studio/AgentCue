@@ -1,5 +1,7 @@
+using System.Globalization;
 using AgentCue.Core.Abstractions;
 using AgentCue.Core.Config;
+using AgentCue.Core.Diagnostics;
 using AgentCue.Core.Models;
 
 namespace AgentCue.Core.Engine;
@@ -27,13 +29,15 @@ public sealed class TaskQueueEngine
     private readonly IQueueStore _store;
     private readonly TimeSpan _debounceWindow;
     private readonly Func<DateTimeOffset> _clock;
+    private readonly bool _diagnostics;
     private readonly List<AgentTaskEvent> _items = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public TaskQueueEngine(
         IQueueStore store,
         TimeSpan? debounceWindow = null,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null,
+        bool diagnostics = false)
     {
         ArgumentNullException.ThrowIfNull(store);
         if (debounceWindow < TimeSpan.Zero)
@@ -44,10 +48,17 @@ public sealed class TaskQueueEngine
         _store = store;
         _debounceWindow = debounceWindow ?? DefaultDebounceWindow;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        // 默认关闭：[queue] 诊断日志会写真实 LocalAppData，单元测试必须零污染。
+        // 生产环境由 App 侧按 rules.EnableDiagnosticsLog 显式开启。
+        _diagnostics = diagnostics;
     }
 
     public TaskQueueEngine(IQueueStore store, RulesConfig rules, Func<DateTimeOffset>? clock = null)
-        : this(store, TimeSpan.FromMilliseconds(RequireRules(rules).DebounceMilliseconds), clock)
+        : this(
+            store,
+            TimeSpan.FromMilliseconds(RequireRules(rules).DebounceMilliseconds),
+            clock,
+            RequireRules(rules).EnableDiagnosticsLog)
     {
     }
 
@@ -130,16 +141,20 @@ public sealed class TaskQueueEngine
 
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         IReadOnlyList<AgentTaskEvent>? snapshot;
+        AgentTaskEvent? target;
         try
         {
-            if (!_items.Exists(item => item.EventId == eventId))
+            target = _items.Find(item => item.EventId == eventId);
+            if (target is null)
             {
+                LogQueueAction("dismiss-miss", eventId, null, null, removed: 0);
                 return;
             }
 
             snapshot = await CommitAsync(
                 () => _items.RemoveAll(item => item.EventId == eventId),
                 ct).ConfigureAwait(false);
+            LogQueueAction("dismissed", target.EventId, target.SourceId, target.NormalizedKind, removed: 1);
         }
         finally
         {
@@ -160,7 +175,9 @@ public sealed class TaskQueueEngine
                 return;
             }
 
+            var removed = _items.Count;
             snapshot = await CommitAsync(() => _items.Clear(), ct).ConfigureAwait(false);
+            LogQueueAction("cleared", null, null, null, removed);
         }
         finally
         {
@@ -191,9 +208,11 @@ public sealed class TaskQueueEngine
                 return;
             }
 
+            var removed = 0;
             snapshot = await CommitAsync(
-                () => _items.RemoveAll(item => IsStaleRunning(item, now, maxAge)),
+                () => removed = _items.RemoveAll(item => IsStaleRunning(item, now, maxAge)),
                 ct).ConfigureAwait(false);
+            LogQueueAction("pruned", null, null, AgentTaskKind.Running, removed);
         }
         finally
         {
@@ -258,8 +277,129 @@ public sealed class TaskQueueEngine
     /// </summary>
     private void ApplyEnqueue(AgentTaskEvent evt)
     {
+        var before = _items.Count;
+        var runningBefore = CountRunning();
+
         MergeIncoming(evt);
         RemoveWorkspaceLessRunningOnSameHost(evt);
+
+        // [queue] 诊断：每次入队都记一行，直接看出这条事件被"新增/更新/丢弃"了。
+        LogQueue(evt, before, runningBefore);
+    }
+
+    private int CountRunning()
+    {
+        var count = 0;
+        for (var i = 0; i < _items.Count; i++)
+        {
+            if (_items[i].IsRunning)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// 输出一行 <c>[queue]</c> 诊断：eventId / sourceId / contextKey / kind / action /
+    /// reason / 变更后队列计数。
+    /// <para>
+    /// action 的判定基于"入队前后计数与是否命中同一 eventId"：
+    /// <list type="bullet">
+    ///   <item><c>added</c>：队列变长；</item>
+    ///   <item><c>updated</c>/<c>resumed</c>/<c>absorbed</c>：队列长度不变（被合并）；</item>
+    ///   <item><c>dropped</c>：队列长度不变且该 eventId 不在队列里（被拦截丢弃）。</item>
+    /// </list>
+    /// </para>
+    /// </summary>
+    private void LogQueue(AgentTaskEvent evt, int before, int runningBefore)
+    {
+        try
+        {
+            var after = _items.Count;
+            var runningAfter = CountRunning();
+            var completedAfter = after - runningAfter;
+
+            string action;
+            if (after > before)
+            {
+                action = "added";
+            }
+            else if (after < before)
+            {
+                action = "absorbed";
+            }
+            else
+            {
+                // 长度不变：要么并进了某张已有卡，要么被丢弃。
+                var present = _items.Exists(item => item.EventId == evt.EventId);
+                if (!present)
+                {
+                    action = "dropped";
+                }
+                else
+                {
+                    // 同一 ContextKey 上 running 数量变化 → resumed（completed 被翻回 running）。
+                    action = evt.IsRunning && runningAfter > runningBefore ? "resumed" : "updated";
+                }
+            }
+
+            DiagnosticLog.Write(
+                "queue",
+                "eventId=" + evt.EventId
+                + " sourceId=" + evt.SourceId
+                + " contextKey=" + Truncate(evt.ContextKey, 40)
+                + " kind=" + evt.NormalizedKind
+                + " action=" + action
+                + " reason=" + (action == "dropped" ? "heartbeat-or-fallback" : "-")
+                + " running=" + runningAfter.ToString(CultureInfo.InvariantCulture)
+                + " completed=" + completedAfter.ToString(CultureInfo.InvariantCulture),
+                _diagnostics);
+        }
+        catch (Exception)
+        {
+            // 诊断日志绝不能影响队列本身。
+        }
+    }
+
+    private void LogQueueAction(string action, string? eventId, string? sourceId, string? kind, int removed)
+    {
+        if (!_diagnostics)
+        {
+            return;
+        }
+
+        try
+        {
+            var runningAfter = CountRunning();
+            var completedAfter = _items.Count - runningAfter;
+            DiagnosticLog.Write(
+                "queue",
+                "eventId=" + (string.IsNullOrWhiteSpace(eventId) ? "-" : eventId)
+                + " sourceId=" + (string.IsNullOrWhiteSpace(sourceId) ? "-" : sourceId)
+                + " kind=" + (string.IsNullOrWhiteSpace(kind) ? "-" : kind)
+                + " action=" + action
+                + " removed=" + removed.ToString(CultureInfo.InvariantCulture)
+                + " running=" + runningAfter.ToString(CultureInfo.InvariantCulture)
+                + " completed=" + completedAfter.ToString(CultureInfo.InvariantCulture),
+                _diagnostics);
+        }
+        catch (Exception)
+        {
+            // 诊断日志绝不能影响队列本身。
+        }
+    }
+
+    private static string Truncate(string? value, int max)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return "-";
+        }
+
+        var text = value.Trim();
+        return text.Length <= max ? text : text[..max] + "…";
     }
 
     private void MergeIncoming(AgentTaskEvent evt)
@@ -342,9 +482,26 @@ public sealed class TaskQueueEngine
         // running 不比较副标题。同来源 + 同 ContextKey 的命中已经在前面处理。
         if (evt.IsRunning)
         {
+            // 同一会话/工作区已经有一张 completed 卡时，任务重新执行不该让旧"完成"卡继续挂着。
+            // 这一步必须在心跳拦截之前：同会话续跑的 running 往往没有 workspacePath
+            // （Cursor 的 preToolUse 载荷缺 workspace_roots），若先走心跳拦截会被当成
+            // 无锚点心跳丢弃，旧 completed 反而留在岛上。
+            if (TryResumeSupersededCompleted(evt))
+            {
+                return;
+            }
+
+            // 反向吞并：带 workspacePath 的真任务到达时，把先前抢跑的无 workspace 裸卡吞掉。
+            // 日志实证：无 workspace 的裸心跳可能比带 workspace 的真任务早 3 秒到达，
+            // 那时队列里还没有活跃 running，正向拦截无从生效，只能靠这里回收。
+            AbsorbWorkspaceLessRunning(evt);
+
             // 工具心跳没有工作区，又对不上现有窗口时，不另起一张无工程名的卡片。
             if (IsUnanchoredToolHeartbeat(evt))
             {
+                // 优先并回同源唯一的活跃 running：把时间戳刷新到本次心跳，
+                // 既维持 TTL 不过期，也不新增卡片。确实无卡可并时才丢弃。
+                TryRefreshSingleActiveRunning(evt);
                 return;
             }
 
@@ -1018,7 +1175,175 @@ public sealed class TaskQueueEngine
             || text.Equals("Task Running", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>用新事件覆盖一张已有卡片。running 被翻成终态后，清掉同任务残留的旧 running。</summary>
+    /// <summary>
+    /// 把无工作区的心跳并回同源<b>唯一</b>的活跃 running 卡片，只刷新时间戳。
+    /// <para>
+    /// 之所以要求"唯一"：同源有多张 running 时无法判断这条裸心跳属于哪一张，
+    /// 随便挑一张会把另一条任务的存活时间续上，掩盖真正的僵尸卡。
+    /// 此时宁可丢弃这条心跳（它本身不携带任何可用于区分的信息）。
+    /// </para>
+    /// </summary>
+    /// <returns>确实刷新了某张卡片时返回 <c>true</c>。</returns>
+    private bool TryRefreshSingleActiveRunning(AgentTaskEvent evt)
+    {
+        var index = -1;
+        for (var i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            if (!item.IsRunning || !SameSource(item, evt))
+            {
+                continue;
+            }
+
+            if (index >= 0)
+            {
+                // 不止一张：无法判定归属，放弃。
+                return false;
+            }
+
+            index = i;
+        }
+
+        if (index < 0 || evt.Timestamp < _items[index].Timestamp)
+        {
+            return false;
+        }
+
+        var existing = _items[index];
+        _items[index] = existing with
+        {
+            Timestamp = evt.Timestamp,
+            // 只刷新时间戳与工具副标题，身份字段（EventId / ContextKey / Title）保持原样，
+            // 否则一张已经显示工程名的卡片会被裸心跳改成窗口兜底标题。
+            Subtitle = string.IsNullOrWhiteSpace(evt.Subtitle) ? existing.Subtitle : evt.Subtitle
+        };
+        return true;
+    }
+
+    /// <summary>
+    /// 新的 running 命中"同一件事"的旧 completed 卡时，把它原地翻转回 running。
+    /// <para>
+    /// 为什么是原地翻转而不是"删旧建新"：原地翻转能保住原卡片的 <c>EventId</c>、
+    /// 路由与对话标题（这些是点击跳转的依据），也让卡片在列表里位置不跳变。
+    /// </para>
+    /// <para>
+    /// 判定"同一件事"见 <see cref="IsSameTaskIdentity"/>；若双方对话标题都有且不同，
+    /// 说明是同一工作区里的并行会话，<b>不</b>翻转。
+    /// </para>
+    /// </summary>
+    /// <returns>确实翻转了某张卡片时返回 <c>true</c>。</returns>
+    private bool TryResumeSupersededCompleted(AgentTaskEvent evt)
+    {
+        var index = -1;
+        var best = DateTimeOffset.MinValue;
+        for (var i = 0; i < _items.Count; i++)
+        {
+            var item = _items[i];
+            if (item.IsRunning || item.IsActionRequired || !SameSource(item, evt))
+            {
+                continue;
+            }
+
+            if (!ConversationTitlesCompatible(item, evt) || !IsSameTaskIdentity(item, evt))
+            {
+                continue;
+            }
+
+            if (index < 0 || item.Timestamp >= best)
+            {
+                best = item.Timestamp;
+                index = i;
+            }
+        }
+
+        if (index < 0 || evt.Timestamp < _items[index].Timestamp)
+        {
+            return false;
+        }
+
+        var existing = _items[index];
+        var payload = new Dictionary<string, string>(existing.RoutePayload, StringComparer.Ordinal);
+        foreach (var pair in evt.RoutePayload)
+        {
+            if (!string.IsNullOrWhiteSpace(pair.Value))
+            {
+                payload[pair.Key] = pair.Value;
+            }
+        }
+
+        _items[index] = existing with
+        {
+            // 身份字段沿用原卡片：EventId / ContextKey / Title 不因一次心跳而改变。
+            Kind = AgentTaskKind.Running,
+            State = AgentTaskState.Running,
+            Subtitle = string.IsNullOrWhiteSpace(evt.Subtitle) ? existing.Subtitle : evt.Subtitle,
+            Timestamp = evt.Timestamp,
+            RoutePayload = payload
+        };
+        return true;
+    }
+
+    /// <summary>
+    /// 任务身份判定：会话 ID 相同、或工作区相同、或对话标题相同，任一成立即可。
+    /// 只比较稳定字段（会话 ID / 工作区 / 对话标题），不比较工具动作与副标题。
+    /// </summary>
+    private static bool IsSameTaskIdentity(AgentTaskEvent left, AgentTaskEvent right)
+    {
+        // ① 会话 ID：副标题在 running 心跳里是"工具调用: X"，因此只认真正的会话标识。
+        if (IsSessionIdentity(left.Subtitle) && IsSessionIdentity(right.Subtitle)
+            && string.Equals(left.Subtitle, right.Subtitle, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // ② 工作区：同一工程目录。
+        var leftPath = WorkspacePath(left);
+        var rightPath = WorkspacePath(right);
+        if (leftPath is not null && rightPath is not null
+            && string.Equals(leftPath, rightPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // ③ ContextKey 相同（工作区或会话的规范化身份）。
+        if (!string.IsNullOrWhiteSpace(left.ContextKey)
+            && string.Equals(left.ContextKey, right.ContextKey, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // ④ 对话标题相同。
+        var leftTitle = ReadPayload(left, AgentTaskEvent.ConversationTitleKey);
+        var rightTitle = ReadPayload(right, AgentTaskEvent.ConversationTitleKey);
+        return leftTitle is not null
+            && rightTitle is not null
+            && string.Equals(leftTitle, rightTitle, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 副标题是否是真实会话标识（UUID / composer_id 一类），而不是「工具调用: X」这种动作描述。
+    /// 用于避免把工具心跳的副标题误当成会话身份。
+    /// </summary>
+    private static bool IsSessionIdentity(string? subtitle)
+    {
+        if (string.IsNullOrWhiteSpace(subtitle))
+        {
+            return false;
+        }
+
+        var text = subtitle.Trim();
+        if (text.Contains(':', StringComparison.Ordinal) || text.Contains('：', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        // UUID 形态（含连字符的 32+ 位十六进制）或其它稳定 ID 都算会话标识。
+        return text.Length >= 8;
+    }
+
+    /// <summary>
+    /// 用新事件覆盖一张已有卡片。running 被翻成终态后，清掉同任务残留的旧 running。
+    /// </summary>
     private void ReplaceMerged(int index, AgentTaskEvent evt)
     {
         var wasRunning = _items[index].IsRunning;
@@ -1152,12 +1477,130 @@ public sealed class TaskQueueEngine
         return index;
     }
 
-    /// <summary>带工具动作、又没有工作区的 running。对不上现有窗口时不能单独上岛。</summary>
-    private static bool IsUnanchoredToolHeartbeat(AgentTaskEvent evt)
+    /// <summary>
+    /// 没有工作区的 running 是否应被拦下（不单独建卡）。
+    /// <para>
+    /// 两类判定，语义不同，不能混为一谈：
+    /// <list type="number">
+    ///   <item><b>带工具动作的心跳</b>（<c>工具调用: X</c>）：只要没有工作区就拦。
+    ///     它天然只是"某一步工具在跑"，本身不携带任务身份；即便队列里还没有卡片，
+    ///     也不该凭一条工具心跳在岛上立出无名卡（既有契约
+    ///     <c>ToolHeartbeat_WithoutWorkspaceOrExistingWindow_IsDropped</c> 锁定此行为）。</item>
+    ///   <item><b>不带工具动作的裸心跳</b>：只有当队列里已存在同源活跃 running 时才拦。
+    ///     没有可锚定的卡片时，这条 running 就是用户真正在做的那件事，必须照常建卡
+    ///     （否则会把正常任务整条吞掉）。</item>
+    /// </list>
+    /// 裸心跳在"已有同源 running"前提下，再按以下任一特征认定为无信息量：
+    /// 标题是兜底文案；或标题与对话标题逐字相同——<c>--emit</c> 只在"拿不到用户提示词、
+    /// 标题由窗口兜底"时才会把同一个字符串写进两处，这正是
+    /// <c>Grok Build 3.33.38</c> 那类孪生卡的来源。
+    /// </para>
+    /// </summary>
+    private bool IsUnanchoredToolHeartbeat(AgentTaskEvent evt)
     {
-        return evt.IsRunning
-            && ReadPayload(evt, AgentTaskEvent.ToolActionKey) is not null
-            && WorkspacePath(evt) is null;
+        if (!evt.IsRunning || WorkspacePath(evt) is not null)
+        {
+            return false;
+        }
+
+        // ① 带工具动作：无工作区即拦，与是否有既有卡片无关。
+        if (ReadPayload(evt, AgentTaskEvent.ToolActionKey) is not null)
+        {
+            return true;
+        }
+
+        // ② 裸心跳：没有同源活跃 running 可锚定时，这是新的真实任务，放行。
+        if (!HasActiveRunningFromSameSource(evt))
+        {
+            return false;
+        }
+
+        // ③ 已有同源 running，再判断这条是否只是无信息量的窗口兜底心跳。
+        return IsWindowFallbackTitled(evt);
+    }
+
+    /// <summary>
+    /// 反向吞并：带 <c>workspacePath</c> 的真任务到达时，回收同源下先前抢跑的"无 workspace 裸卡"。
+    /// <para>
+    /// 为什么需要它：正向拦截（<see cref="IsUnanchoredToolHeartbeat"/>）只在"已有同源活跃 running"
+    /// 时才生效。实测日志里 10:33:43 的无 workspace 裸心跳比 10:33:46 的带 workspace 真任务
+    /// <b>早 3 秒</b>到达，那一刻队列是空的，正向拦截无从下手，裸卡已经上岛；
+    /// 3 秒后真任务到达若只做"新增"，就会与那张裸卡并存。
+    /// </para>
+    /// <para>
+    /// 只吞并满足全部条件的卡片，避免误伤并行的另一件事：
+    /// <list type="bullet">
+    ///   <item>同来源；</item>
+    ///   <item>处于 running；</item>
+    ///   <item>没有 <c>workspacePath</c>；</item>
+    ///   <item>不是用户真实任务的载体——即标题是兜底文案，或标题与对话标题逐字相同
+    ///     （窗口兜底标题的特征，见 <see cref="IsWindowFallbackTitled"/>）；</item>
+    ///   <item>时间戳不晚于本次真任务（晚到的裸卡交给正向逻辑处理）。</item>
+    /// </list>
+    /// 并行会话的真任务一定带 workspacePath，因此不会被这里吞掉。
+    /// </para>
+    /// </summary>
+    private void AbsorbWorkspaceLessRunning(AgentTaskEvent evt)
+    {
+        // 只有带 workspacePath 的真任务才具备"吞并"资格。
+        if (WorkspacePath(evt) is null)
+        {
+            return;
+        }
+
+        for (var i = _items.Count - 1; i >= 0; i--)
+        {
+            var item = _items[i];
+            if (!item.IsRunning
+                || !SameSource(item, evt)
+                || WorkspacePath(item) is not null
+                || item.Timestamp > evt.Timestamp)
+            {
+                continue;
+            }
+
+            if (!IsWindowFallbackTitled(item))
+            {
+                continue;
+            }
+
+            _items.RemoveAt(i);
+        }
+    }
+
+    /// <summary>
+    /// 卡片标题是否只是"窗口兜底标题"——即它并不代表用户真实任务。
+    /// <para>
+    /// 两种特征：标题是已知兜底文案；或标题与对话标题逐字相同。
+    /// 后者来自 <c>--emit</c> 的行为：拿不到用户提示词时，它会把 <c>--title</c>
+    /// （含窗口标题兜底值）同时写进 Title 与 conversationTitle。
+    /// </para>
+    /// </summary>
+    private static bool IsWindowFallbackTitled(AgentTaskEvent evt)
+    {
+        if (AgentTaskEvent.IsKnownFallbackTitle(evt.Title)
+            || evt.RoutePayload.ContainsKey(AgentTaskEvent.TitleFallbackKey))
+        {
+            return true;
+        }
+
+        var conversation = ReadPayload(evt, AgentTaskEvent.ConversationTitleKey);
+        return conversation is not null
+            && string.Equals(conversation, evt.Title?.Trim(), StringComparison.Ordinal);
+    }
+
+    /// <summary>队列里是否已有同源的活跃 running 卡片。</summary>
+    private bool HasActiveRunningFromSameSource(AgentTaskEvent evt)
+    {
+        for (var i = 0; i < _items.Count; i++)
+        {
+            if (_items[i].IsRunning && SameSource(_items[i], evt))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

@@ -42,7 +42,8 @@ internal sealed class CollectorHostService : IAsyncDisposable
         INotificationFeedProvider? feed = null,
         string? openCodePermissionTitle = null,
         Func<string>? confirmedResumeSubtitle = null,
-        DesktopHostLocator? hostLocator = null)
+        DesktopHostLocator? hostLocator = null,
+        IBrowserPairingPrompt? browserPairingPrompt = null)
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(rules);
@@ -64,7 +65,7 @@ internal sealed class CollectorHostService : IAsyncDisposable
                 confirmedResumeSubtitle: confirmedResumeSubtitle);
         _collectors =
         [
-            new HttpHookCollector(rules),
+            new HttpHookCollector(rules, browserPairingPrompt),
             _notification
         ];
         foreach (var collector in _collectors)

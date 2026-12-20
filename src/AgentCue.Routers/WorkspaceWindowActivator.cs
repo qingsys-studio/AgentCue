@@ -1,4 +1,6 @@
+using System.Globalization;
 using AgentCue.Core.Abstractions;
+using AgentCue.Core.Diagnostics;
 
 namespace AgentCue.Routers;
 
@@ -61,31 +63,246 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
 
     private readonly Func<IReadOnlyList<DesktopWindow>> _enumerateWindows;
     private readonly Func<IntPtr, bool> _activate;
+    private readonly Action<string> _log;
+    private readonly IBrowserTabSwitcher? _tabSwitcher;
+    private readonly TimeSpan _tabSwitchTimeout;
 
     public WorkspaceWindowActivator(
         Func<IReadOnlyList<DesktopWindow>>? enumerateWindows = null,
-        Func<IntPtr, bool>? activate = null)
+        Func<IntPtr, bool>? activate = null,
+        Action<string>? log = null,
+        IBrowserTabSwitcher? tabSwitcher = null,
+        TimeSpan? tabSwitchTimeout = null)
     {
         _enumerateWindows = enumerateWindows ?? EnumerateRealWindows;
         _activate = activate ?? Win32Native.TryRestoreAndForeground;
+        // 未显式注入时默认静默：这样单元测试构造该激活器不会写真实 LocalAppData。
+        // 生产环境由 App 侧注入 DiagnosticLog.Write 以启用 [router] 诊断。
+        _log = log ?? NoOpLog;
+        _tabSwitcher = tabSwitcher;
+        _tabSwitchTimeout = tabSwitchTimeout is { } custom && custom > TimeSpan.Zero
+            ? custom
+            : AppWindowActivator.DefaultTabSwitchTimeout;
     }
+
+    private static readonly Action<string> NoOpLog = _ => { };
 
     public bool CanHandle(string routeType)
     {
         return string.Equals(routeType, "workspace", StringComparison.OrdinalIgnoreCase);
     }
 
-    public Task<bool> ActivateAsync(IReadOnlyDictionary<string, string> payload, CancellationToken ct)
+    public async Task<bool> ActivateAsync(IReadOnlyDictionary<string, string> payload, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(payload);
         ct.ThrowIfCancellationRequested();
-        var hwnd = SelectWindow(_enumerateWindows(), payload, Read(payload, "routeType") ?? Read(payload, "RouteType"));
-        if (hwnd == IntPtr.Zero)
+
+        var windows = _enumerateWindows();
+        var payloadRoute = Read(payload, "routeType") ?? Read(payload, "RouteType");
+        var isBrowserBranch = IsBrowserWorkspacePayload(payload, payloadRoute);
+        var hwnd = SelectWindow(windows, payload, payloadRoute);
+        var rule = LastHitRule;
+        var tabSwitched = false;
+
+        // 第 2 级（后台标签页定位）：浏览器路由下若窗口标题没精确命中（常见于用户在比特浏览器中
+        // 切去了同一窗口的其他标签页），用 UIA 扫描所有 Chromium 候选窗口的标签栏，
+        // 找到包含目标 tabTitle/tabDomain 的窗口并切回该标签页，再置顶激活。
+        if (isBrowserBranch
+            && _tabSwitcher is not null
+            && IsFallbackBrowserRule(rule))
         {
-            return Task.FromResult(false);
+            var uiaMatch = await TryLocateBrowserTabWindowAsync(windows, payload, ct).ConfigureAwait(false);
+            if (uiaMatch != IntPtr.Zero)
+            {
+                hwnd = uiaMatch;
+                rule = "uia-tab-match";
+                tabSwitched = true;
+            }
         }
 
-        return Task.FromResult(_activate(hwnd));
+        if (hwnd == IntPtr.Zero)
+        {
+            LogRoute(windows, payload, payloadRoute, isBrowserBranch, rule, IntPtr.Zero, activated: false, tabSwitched: false);
+            return false;
+        }
+
+        var activated = _activate(hwnd);
+        LogRoute(windows, payload, payloadRoute, isBrowserBranch, rule, hwnd, activated, tabSwitched);
+        return activated;
+    }
+
+    private static bool IsFallbackBrowserRule(string rule)
+    {
+        return rule is "none" or "fallback-apphint" or "fallback-first-browser";
+    }
+
+    private static bool IsBrowserWorkspacePayload(IReadOnlyDictionary<string, string> payload, string? routeType)
+    {
+        var sourceId = Read(payload, "sourceId") ?? Read(payload, "SourceId");
+        var route = FirstNonEmpty(routeType, Read(payload, "routeType"), Read(payload, "RouteType")) ?? "workspace";
+        if (AllowsTerminalTarget(route, sourceId))
+        {
+            return false;
+        }
+
+        payload.TryGetValue("workspacePath", out var path);
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        return IsChromiumBrowserSource(Read(payload, "appHint"))
+            || IsChromiumBrowserSource(sourceId);
+    }
+
+    private async Task<IntPtr> TryLocateBrowserTabWindowAsync(
+        IReadOnlyList<DesktopWindow> windows,
+        IReadOnlyDictionary<string, string> payload,
+        CancellationToken ct)
+    {
+        if (_tabSwitcher is null)
+        {
+            return IntPtr.Zero;
+        }
+
+        var hint = BrowserTabHint.FromPayload(payload);
+        if (hint.IsEmpty
+            || (string.IsNullOrWhiteSpace(hint.TabTitle)
+                && string.IsNullOrWhiteSpace(BrowserTabMatcher.DomainKeyword(hint.TabDomain))))
+        {
+            return IntPtr.Zero;
+        }
+
+        foreach (var window in windows)
+        {
+            if (window.Hwnd == IntPtr.Zero
+                || !IsBrowserProcess(window.ProcessName)
+                || IsDevToolsWindow(window.Title))
+            {
+                continue;
+            }
+
+            try
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(_tabSwitchTimeout);
+                var switched = await _tabSwitcher
+                    .TrySwitchTabAsync(window.Hwnd, hint, _tabSwitchTimeout, timeoutCts.Token)
+                    .WaitAsync(_tabSwitchTimeout + TimeSpan.FromMilliseconds(100), ct)
+                    .ConfigureAwait(false);
+                if (switched)
+                {
+                    return window.Hwnd;
+                }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // 单个窗口扫描超时，继续尝试下一个浏览器窗口。
+            }
+            catch (Exception)
+            {
+                // UIA 异常静默跳过，继续尝试下一个浏览器窗口。
+            }
+        }
+
+        return IntPtr.Zero;
+    }
+
+    /// <summary>独立打开的 DevTools 调试窗进程名与主浏览器相同，不应作为页面主窗口被选中。</summary>
+    private static bool IsDevToolsWindow(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return false;
+        }
+
+        var trimmed = title.Trim();
+        return trimmed.Equals("DevTools", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("DevTools -", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("DevTools ", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 最近一次 <see cref="SelectWindow"/> 的命中规则（<c>title-exact</c> / <c>env-hint</c> /
+    /// <c>fallback-apphint</c> / <c>none</c>）。仅用于诊断日志，不参与路由决策。
+    /// </summary>
+    internal static string LastHitRule { get; private set; } = "none";
+
+    /// <summary>
+    /// 输出一行 <c>[router]</c> 诊断：让任何"点错窗口"都能直接从日志定位。
+    /// <para>
+    /// 包含：routeType、appHint、tabTitle（前 30 字）、实际分支、浏览器候选清单
+    /// （pid:ProcessName:标题前 25 字）、命中规则、最终 hwnd + 进程名、激活结果。
+    /// 绝不打印对话正文或令牌。
+    /// </para>
+    /// </summary>
+    private void LogRoute(
+        IReadOnlyList<DesktopWindow> windows,
+        IReadOnlyDictionary<string, string> payload,
+        string? routeType,
+        bool isBrowserBranch,
+        string rule,
+        IntPtr hwnd,
+        bool activated,
+        bool tabSwitched)
+    {
+        try
+        {
+            var appHint = Read(payload, "appHint") ?? "-";
+            var tabTitle = FirstNonEmpty(Read(payload, "tabTitle"), Read(payload, "windowHint"));
+            var browserCandidates = new List<string>();
+            if (isBrowserBranch)
+            {
+                foreach (var window in windows)
+                {
+                    if (IsBrowserProcess(window.ProcessName))
+                    {
+                        browserCandidates.Add(
+                            window.ProcessId + ":" + window.ProcessName + ":" + Truncate(window.Title, 25));
+                    }
+                }
+            }
+
+            var targetName = "-";
+            if (hwnd != IntPtr.Zero)
+            {
+                foreach (var window in windows)
+                {
+                    if (window.Hwnd == hwnd)
+                    {
+                        targetName = window.ProcessName;
+                        break;
+                    }
+                }
+            }
+
+            _log(
+                "routeType=" + (routeType ?? "workspace")
+                + " appHint=" + appHint
+                + " tabTitle=" + Truncate(tabTitle, 30)
+                + " branch=" + (isBrowserBranch ? "browser-pool" : "editor/terminal")
+                + " candidates=[" + string.Join("; ", browserCandidates) + "]"
+                + " rule=" + rule
+                + " hwnd=0x" + hwnd.ToInt64().ToString("X", CultureInfo.InvariantCulture)
+                + " target=" + targetName
+                + " tabSwitched=" + (tabSwitched ? "1" : "0")
+                + " activated=" + (activated ? "1" : "0"));
+        }
+        catch (Exception)
+        {
+            // 诊断日志绝不能影响路由本身。
+        }
+    }
+
+    private static string Truncate(string? value, int max)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return "-";
+        }
+
+        var text = value.Trim().Replace(' ', '_');
+        return text.Length <= max ? text : text[..max] + "…";
     }
 
     public static IntPtr SelectWindow(IReadOnlyList<DesktopWindow> windows, IReadOnlyDictionary<string, string> payload)
@@ -104,6 +321,7 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
         ArgumentNullException.ThrowIfNull(windows);
         ArgumentNullException.ThrowIfNull(payload);
 
+        LastHitRule = "none";
         var sourceId = Read(payload, "sourceId") ?? Read(payload, "SourceId");
         var route = FirstNonEmpty(routeType, Read(payload, "routeType"), Read(payload, "RouteType")) ?? "workspace";
         payload.TryGetValue("workspacePath", out var path);
@@ -113,12 +331,17 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
         // （顶层窗口枚举即 Z 序，第一个就是最近活跃的终端主窗口）。
         if (AllowsTerminalTarget(route, sourceId))
         {
-            return SelectTerminalHost(windows, folder);
+            var termHwnd = SelectTerminalHost(windows, folder);
+            LastHitRule = termHwnd != IntPtr.Zero ? "terminal-host" : "none";
+            return termHwnd;
         }
 
         if (folder.Length == 0)
         {
-            return IntPtr.Zero;
+            // 浏览器扩展事件通常没有 workspacePath，只有标签页标题（windowHint / titleHint）。
+            // 这类事件按标题在浏览器窗口里择优置顶，而不是直接放弃。
+            var browserHwnd = SelectBrowserWindowByHint(windows, payload);
+            return browserHwnd;
         }
 
         var requiredProcess = RequiredProcess(Read(payload, "windowHint"), sourceId);
@@ -170,6 +393,7 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
 
         if (bestScore > 0 && best is not null)
         {
+            LastHitRule = "workspace-title";
             return best.Value.Hwnd;
         }
 
@@ -179,15 +403,318 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
         //   - 其它来源：仅当候选唯一时才回退，避免在多进程间瞎猜。
         if (strictEditor)
         {
+            LastHitRule = "editor-fallback";
             return candidates[0].Hwnd;
         }
 
         if (requiredProcess is not null && candidates.Count == 1)
         {
+            LastHitRule = "process-sole";
             return candidates[0].Hwnd;
         }
 
         return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// 按标签页标题（<c>windowHint</c> / <c>titleHint</c>）在<b>所有</b> Chromium 浏览器窗口里择优置顶。
+    /// <para>
+    /// 为什么候选池必须跨进程：比特浏览器（BitBrowser）会伪装成 Chrome UA 上报
+    /// <c>appHint="chrome"</c>。若只在 <c>chrome</c> 进程里找，Gemini 标签页永远匹配不到，
+    /// 最终误切到普通 Chrome 窗口——这是实测踩到的真实缺陷。
+    /// </para>
+    /// <para>
+    /// 激活优先级：
+    /// <list type="number">
+    ///   <item>在整个浏览器候选池中，按 <c>windowHint</c> / <c>titleHint</c> 精确包含匹配
+    ///     窗口标题（自动忽略 <c>- Google Chrome</c> / <c>- 比特浏览器</c> 等后缀差异）；</item>
+    ///   <item>命中多个时，再用环境备注 / <c>appHint</c> 细分；</item>
+    ///   <item>全部未命中，才按 <c>appHint</c> 降级到对应浏览器主窗口。</item>
+    /// </list>
+    /// </para>
+    /// </summary>
+    public static IntPtr SelectBrowserWindowByHint(
+        IReadOnlyList<DesktopWindow> windows,
+        IReadOnlyDictionary<string, string> payload)
+    {
+        ArgumentNullException.ThrowIfNull(windows);
+        ArgumentNullException.ThrowIfNull(payload);
+
+        var hint = FirstNonEmpty(
+            Read(payload, "windowHint"),
+            Read(payload, "titleHint"),
+            Read(payload, "tabTitle"));
+        var appHint = Read(payload, "appHint");
+        LastHitRule = "none";
+
+        // 只在该来源确实是浏览器时才做浏览器路由。
+        var sourceIsBrowser = IsChromiumBrowserSource(appHint)
+            || IsChromiumBrowserSource(Read(payload, "sourceId"))
+            || IsChromiumBrowserSource(Read(payload, "SourceId"));
+        if (!sourceIsBrowser)
+        {
+            return IntPtr.Zero;
+        }
+
+        // 候选池：所有主流 Chromium 浏览器进程（精确进程名匹配，见 IsBrowserProcess）。
+        // 这里刻意不用 appHint 过滤，否则比特浏览器伪装成 chrome 时会被排除。
+        // 同时过滤独立打开的 DevTools 调试窗口，避免把点击焦点切到 DevTools。
+        var candidates = new List<DesktopWindow>();
+        foreach (var window in windows)
+        {
+            if (window.Hwnd != IntPtr.Zero
+                && IsBrowserProcess(window.ProcessName)
+                && !IsDevToolsWindow(window.Title))
+            {
+                candidates.Add(window);
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            return IntPtr.Zero;
+        }
+
+        // ① 标题精确包含匹配（忽略浏览器后缀）。
+        if (!string.IsNullOrWhiteSpace(hint))
+        {
+            var keyword = NormalizeBrowserTitle(hint.Trim());
+            var matched = new List<DesktopWindow>();
+            var bestScore = 0;
+            foreach (var window in candidates)
+            {
+                var score = ScoreTitleAgainst(NormalizeBrowserTitle(window.Title), keyword);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    matched.Clear();
+                    matched.Add(window);
+                }
+                else if (score > 0 && score == bestScore)
+                {
+                    matched.Add(window);
+                }
+            }
+
+            // 多个命中时先用环境备注细分，再退回单命中。
+            // 备注可能指向同进程的另一个环境（如两个 BitBrowser 窗口），
+            // 因此必须在 matched 集合里按备注二次过滤，而不是只对单命中生效。
+            if (matched.Count > 0)
+            {
+                var envLabel = Read(payload, "envLabel") ?? Read(payload, "environmentLabel");
+                if (matched.Count > 1 && !string.IsNullOrWhiteSpace(envLabel))
+                {
+                    foreach (var window in matched)
+                    {
+                        if (window.Title.Contains(envLabel.Trim(), StringComparison.OrdinalIgnoreCase))
+                        {
+                            LastHitRule = "env-hint";
+                            return window.Hwnd;
+                        }
+                    }
+                }
+
+                if (matched.Count == 1)
+                {
+                    LastHitRule = "title-exact";
+                    return matched[0].Hwnd;
+                }
+
+                // ② 仍多个：用 appHint 对应的进程名细分。
+                if (!string.IsNullOrWhiteSpace(appHint))
+                {
+                    var targetProcess = appHint.Trim();
+                    foreach (var window in matched)
+                    {
+                        if (ProcessNameEquals(window.ProcessName, targetProcess))
+                        {
+                            LastHitRule = "apphint-tiebreak";
+                            return window.Hwnd;
+                        }
+                    }
+                }
+
+                // 无法细分时取 Z 序最靠前（枚举顺序第一个）的那个。
+                LastHitRule = "title-multi-first";
+                return matched[0].Hwnd;
+            }
+        }
+
+        // ③ 标题未命中时，若有环境备注先按环境备注匹配（如比特浏览器多环境标题）。
+        var fallbackEnvLabel = Read(payload, "envLabel") ?? Read(payload, "environmentLabel");
+        if (!string.IsNullOrWhiteSpace(fallbackEnvLabel))
+        {
+            foreach (var window in candidates)
+            {
+                if (window.Title.Contains(fallbackEnvLabel.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    LastHitRule = "env-hint";
+                    return window.Hwnd;
+                }
+            }
+        }
+
+        // ④ 所有浏览器窗口都没命中标题：按 appHint 降级到对应浏览器主窗口。
+        if (!string.IsNullOrWhiteSpace(appHint))
+        {
+            var targetProcess = appHint.Trim();
+            foreach (var window in candidates)
+            {
+                if (ProcessNameEquals(window.ProcessName, targetProcess))
+                {
+                    LastHitRule = "fallback-apphint";
+                    return window.Hwnd;
+                }
+            }
+        }
+
+        // appHint 也没对上时，退回候选池第一个（最近活跃的浏览器主窗口）。
+        LastHitRule = "fallback-first-browser";
+        return candidates[0].Hwnd;
+    }
+
+    /// <summary>
+    /// 主流 Chromium 浏览器进程名白名单（精确匹配，绝不模糊包含）。
+    /// <para>
+    /// 为什么禁止 <c>Contains("bit")</c>：那会命中 <c>Bitwarden</c>，
+    /// 把任务跳到密码管理器窗口。因此这里只做等值比较（含少量已知变体后缀）。
+    /// </para>
+    /// </summary>
+    internal static bool IsBrowserProcess(string? processName)
+    {
+        if (string.IsNullOrWhiteSpace(processName))
+        {
+            return false;
+        }
+
+        var name = NormalizeProcessName(processName);
+        if (name is null)
+        {
+            return false;
+        }
+
+        // 精确等值匹配。允许带连字符/点号的变体（如 bit-browser），
+        // 但绝不接受 "bitwarden" 这类只是前缀相同的进程。
+        return name.ToLowerInvariant() switch
+        {
+            "chrome" or "google chrome" => true,
+            "msedge" or "microsoft edge" => true,
+            "chromium" => true,
+            "bitbrowser" or "bit-browser" => true,
+            "brave" or "brave browser" => true,
+            "vivaldi" => true,
+            "opera" or "opera gx" => true,
+            "yandex" or "yandexbrowser" => true,
+            "arc" => true,
+            _ => false
+        };
+    }
+
+    /// <summary>进程名是否等于给定浏览器标识（支持 appHint 别名，如 edge→msedge）。</summary>
+    private static bool ProcessNameEquals(string? processName, string target)
+    {
+        var name = NormalizeProcessName(processName);
+        if (name is null)
+        {
+            return false;
+        }
+
+        var normalizedTarget = NormalizeProcessName(target);
+        if (normalizedTarget is null)
+        {
+            return false;
+        }
+
+        if (name.Equals(normalizedTarget, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // 常见别名：edge → msedge。
+        if (normalizedTarget.Equals("edge", StringComparison.OrdinalIgnoreCase)
+            && name.Equals("msedge", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 去掉窗口标题末尾的浏览器标识，让「标签页标题」与「窗口标题」可比。
+    /// 例如 <c>X - Google Gemini - 比特浏览器</c> → <c>X - Google Gemini</c>。
+    /// </summary>
+    private static string NormalizeBrowserTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return string.Empty;
+        }
+
+        var text = title.Trim();
+        string[] suffixes =
+        [
+            " - Google Chrome",
+            " - Microsoft Edge",
+            " - 比特浏览器",
+            " - Chromium",
+            " - Brave",
+            " - Vivaldi",
+            " - Opera",
+            " - Yandex"
+        ];
+
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (var suffix in suffixes)
+            {
+                if (text.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && text.Length > suffix.Length)
+                {
+                    text = text[..^suffix.Length].TrimEnd();
+                    changed = true;
+                    break;
+                }
+            }
+        }
+
+        return text;
+    }
+
+    /// <summary>
+    /// 窗口标题与标签页关键词的匹配打分。
+    /// 完整包含关键词给 2 分（精确命中），仅前缀/后缀部分重合给 1 分。
+    /// </summary>
+    private static int ScoreTitleAgainst(string? windowTitle, string keyword)
+    {
+        if (string.IsNullOrWhiteSpace(windowTitle) || string.IsNullOrWhiteSpace(keyword))
+        {
+            return 0;
+        }
+
+        if (windowTitle.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+        {
+            return 2;
+        }
+
+        // 关键词过长时（例如完整标题被截断），退化为前半段匹配。
+        if (keyword.Length > 12)
+        {
+            var head = keyword[..12];
+            if (windowTitle.Contains(head, StringComparison.OrdinalIgnoreCase))
+            {
+                return 1;
+            }
+        }
+
+        return 0;
+    }
+
+    /// <summary>来源标识是否指向 Chromium 系浏览器（含比特浏览器）。</summary>
+    private static bool IsChromiumBrowserSource(string? value)
+    {
+        return BrowserTabMatcher.IsChromiumAppHint(value);
     }
 
     /// <summary>
@@ -340,8 +867,10 @@ public sealed class WorkspaceWindowActivator : ITargetActivator
 
     private static IReadOnlyList<DesktopWindow> EnumerateRealWindows()
     {
+        // 必须保留 ProcessId：诊断日志要按 pid:ProcessName:标题 的形式输出候选窗口清单，
+        // 丢掉 pid 会让"同一进程开了多个环境"的场景无法定位。
         return Win32Native.GetVisibleTopLevelWindows()
-            .Select(window => new DesktopWindow(window.Hwnd, window.Title, window.ProcessName))
+            .Select(window => new DesktopWindow(window.Hwnd, window.Title, window.ProcessName, window.ProcessId))
             .ToArray();
     }
 

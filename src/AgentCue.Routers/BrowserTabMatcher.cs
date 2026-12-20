@@ -116,7 +116,15 @@ public static class BrowserTabMatcher
         "beta"
     };
 
-    /// <summary>本套 UIA 切换策略只覆盖 Chromium 系浏览器。</summary>
+    /// <summary>
+    /// 本套 UIA 切换策略只覆盖 Chromium 系浏览器。
+    /// <para>
+    /// 除 Chrome / Edge 外，还要覆盖比特浏览器（BitBrowser）及其自定义内核：
+    /// 它们同样是 Chromium 内核，UIA 标签页结构一致。
+    /// 常见进程名/标识：<c>BitBrowser</c>、<c>bitbrowser</c>、
+    /// 以及各环境的自定义内核（<c>chrome</c> 变体、<c>Chromium</c>）。
+    /// </para>
+    /// </summary>
     public static bool IsChromiumAppHint(string? appHint)
     {
         if (string.IsNullOrWhiteSpace(appHint))
@@ -127,7 +135,17 @@ public static class BrowserTabMatcher
         var value = appHint.Trim();
         return value.Contains("chrome", StringComparison.OrdinalIgnoreCase)
             || value.Contains("msedge", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("edge", StringComparison.OrdinalIgnoreCase);
+            || value.Contains("edge", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("chromium", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("bitbrowser", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("bit browser", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("brave", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("vivaldi", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("opera", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("比特", StringComparison.Ordinal)
+            // 通用标识：扩展在不确定具体浏览器时上报 browser，同样属于浏览器来源。
+            || value.Equals("browser", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("web", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

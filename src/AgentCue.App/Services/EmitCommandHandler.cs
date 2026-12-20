@@ -54,7 +54,8 @@ public static class EmitCommandHandler
                 readWindowTitle,
                 listWindows ?? WorkspaceWindowActivator.ListVisibleWindows,
                 HwndWindowActivator.TryGetForegroundWindow().ToInt64(),
-                ancestors);
+                ancestors,
+                Environment.GetEnvironmentVariable);
             if (payload is null)
             {
                 return 0;
@@ -135,7 +136,8 @@ public static class EmitCommandHandler
         Func<long, string?>? readWindowTitle = null,
         Func<IReadOnlyList<DesktopWindow>>? listWindows = null,
         long foregroundHwnd = 0,
-        IReadOnlyList<string>? ancestorProcessNames = null)
+        IReadOnlyList<string>? ancestorProcessNames = null,
+        Func<string, string?>? readEnvironmentVariable = null)
     {
         var options = ParseArgs(args);
         var stdin = ParseJson(inputJson);
@@ -175,8 +177,16 @@ public static class EmitCommandHandler
         var title = FirstNonEmpty(options.GetValueOrDefault("title"), ExtractTitle(stdin, workspace));
         if (string.IsNullOrWhiteSpace(title) && hostHwnd is > 0)
         {
-            title = TryHostWindowTitle(hostHwnd.Value, readWindowTitle);
-            titleFromWindow = !string.IsNullOrWhiteSpace(title);
+            // 缺 workspace 且同源存在多个窗口时，hostHwnd 只是 candidates[0] 这类
+            // "随便挑一个"的兜底结果（SelectClientHost 在无 workspaceHint 时直接取第一个）。
+            // 此时它的窗口标题属于另一个工程，拿来当任务标题会误导用户
+            // （实测把「Grok Build 3.33.38」显示成了 026-AgentCue 的任务名）。
+            // 因此只在这条兜底选择"唯一可信"时才采用窗口标题。
+            if (IsHostWindowTitleTrustworthy(workspace, listWindows, hostHwnd.Value))
+            {
+                title = TryHostWindowTitle(hostHwnd.Value, readWindowTitle);
+                titleFromWindow = !string.IsNullOrWhiteSpace(title);
+            }
         }
 
         var titleIsFallback = false;
@@ -189,7 +199,7 @@ public static class EmitCommandHandler
 
         var session = ExtractSession(stdin);
         var prompt = FirstNonEmpty(options.GetValueOrDefault("title"), ExtractPrompt(stdin));
-        if (IsCursorCrossReadClaude(source, stdin, ancestorProcessNames))
+        if (IsCursorCrossReadClaude(source, stdin, ancestorProcessNames, readEnvironmentVariable))
         {
             // 调试输出即可。不能写 diagnostics.log：单元测试会走到这条分支，
             // 而诊断日志默认落在真实 LocalAppData，测试必须零污染。
@@ -305,12 +315,142 @@ public static class EmitCommandHandler
             }
         }
 
-        if (text.Length == 0 || IsGenericConversationLabel(text))
+        if (text.Length == 0 || IsGenericConversationLabel(text) || IsGenericTerminalWindowTitle(text))
         {
             return null;
         }
 
         return text;
+    }
+
+    /// <summary>
+    /// 常见空壳终端窗口标题（例如 Cursor 执行 Shell 工具时临时拉起的 PowerShell 窗口）。
+    /// 这类标题不代表真实工程或会话，不能用来冒充任务标题，否则会绕过无上下文 running 拦截。
+    /// </summary>
+    internal static bool IsGenericTerminalWindowTitle(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        var text = raw.Trim();
+        string[] adminPrefixes = ["管理员: ", "管理员:", "Administrator: ", "Administrator:"];
+        foreach (var prefix in adminPrefixes)
+        {
+            if (text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                text = text[prefix.Length..].Trim();
+                break;
+            }
+        }
+
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        // 完整路径外壳标题（如 C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe）
+        var fileName = Path.GetFileName(text);
+        if (!string.IsNullOrWhiteSpace(fileName)
+            && fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            var stem = fileName[..^4];
+            if (IsGenericShellName(stem))
+            {
+                return true;
+            }
+        }
+
+        return IsGenericShellName(text);
+    }
+
+    private static bool IsGenericShellName(string name)
+    {
+        return name.Equals("Windows PowerShell", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("PowerShell", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("PowerShell 7", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("pwsh", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Windows Terminal", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Terminal", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("命令提示符", StringComparison.Ordinal)
+            || name.Equals("Command Prompt", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("cmd", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("conhost", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Git Bash", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("MINGW64", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("bash", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 兜底选出的宿主窗口标题是否可信到可以当任务标题。
+    /// <para>
+    /// 只有在"这条选择不可能是随便挑的"时才可信：
+    /// <list type="bullet">
+    ///   <item>有 <c>workspacePath</c>：<c>SelectClientHost</c> 会按工程名过滤窗口，
+    ///     命中即说明标题确实属于该工程；</item>
+    ///   <item>没有 <c>workspacePath</c>：只有同源候选窗口<b>唯一</b>时才可信。
+    ///     多个候选时 <c>SelectClientHost</c> 退化为取第一个（<c>candidates[0]</c>），
+    ///     那个窗口可能是另一个工程，其标题绝不能当任务名。</item>
+    /// </list>
+    /// 无法枚举窗口时保守返回 <c>true</c>：这是原本的行为，不因探测失败而改变输出。
+    /// </para>
+    /// </summary>
+    private static bool IsHostWindowTitleTrustworthy(
+        string? workspace,
+        Func<IReadOnlyList<DesktopWindow>>? listWindows,
+        long hostHwnd)
+    {
+        if (!string.IsNullOrWhiteSpace(workspace))
+        {
+            return true;
+        }
+
+        if (listWindows is null)
+        {
+            return true;
+        }
+
+        try
+        {
+            var windows = listWindows();
+            if (windows is null || windows.Count == 0)
+            {
+                return true;
+            }
+
+            // 统计与 hostHwnd 同进程的窗口数：同源编辑器开了多个窗口时，
+            // SelectClientHost 的 candidates[0] 就不具备唯一性。
+            var hostProcess = string.Empty;
+            foreach (var window in windows)
+            {
+                if (window.Hwnd.ToInt64() == hostHwnd)
+                {
+                    hostProcess = window.ProcessName ?? string.Empty;
+                    break;
+                }
+            }
+
+            if (hostProcess.Length == 0)
+            {
+                return true;
+            }
+
+            var sameProcess = 0;
+            foreach (var window in windows)
+            {
+                if (string.Equals(window.ProcessName, hostProcess, StringComparison.OrdinalIgnoreCase))
+                {
+                    sameProcess++;
+                }
+            }
+
+            return sameProcess <= 1;
+        }
+        catch (Exception)
+        {
+            return true;
+        }
     }
 
     private static string? TryHostWindowTitle(long hostHwnd, Func<long, string?>? readWindowTitle)
@@ -574,7 +714,9 @@ public static class EmitCommandHandler
             var names = new List<string>();
             var current = startProcessId ?? Environment.ProcessId;
             var visited = new HashSet<int>();
-            for (var depth = 0; depth < MaxAncestorWindowDepth && current > 0; depth++)
+            // 向上回溯最多 16 层，避免 Cursor 多层包装子进程导致祖先链提前截断。
+            const int maxAncestorNameDepth = 16;
+            for (var depth = 0; depth < maxAncestorNameDepth && current > 0; depth++)
             {
                 if (!visited.Add(current))
                 {
@@ -1043,7 +1185,8 @@ public static class EmitCommandHandler
     private static bool IsCursorCrossReadClaude(
         string source,
         JsonNode? stdin,
-        IReadOnlyList<string>? ancestorProcessNames)
+        IReadOnlyList<string>? ancestorProcessNames,
+        Func<string, string?>? readEnv = null)
     {
         if (!source.Equals("claude", StringComparison.OrdinalIgnoreCase))
         {
@@ -1055,27 +1198,66 @@ public static class EmitCommandHandler
             return true;
         }
 
-        if (ancestorProcessNames is null)
+        var hasCursor = false;
+        var hasClaude = false;
+        if (ancestorProcessNames is not null)
+        {
+            foreach (var name in ancestorProcessNames)
+            {
+                if (IsProcessNamed(name, "cursor"))
+                {
+                    hasCursor = true;
+                }
+
+                if (IsProcessNamed(name, "claude"))
+                {
+                    hasClaude = true;
+                }
+            }
+        }
+
+        if (hasClaude)
         {
             return false;
         }
 
-        var hasCursor = false;
-        var hasClaude = false;
-        foreach (var name in ancestorProcessNames)
+        if (hasCursor)
         {
-            if (IsProcessNamed(name, "cursor"))
-            {
-                hasCursor = true;
-            }
-
-            if (IsProcessNamed(name, "claude"))
-            {
-                hasClaude = true;
-            }
+            return true;
         }
 
-        return hasCursor && !hasClaude;
+        // 祖先链因中间 shell 退出而断链时，用 Cursor 注入的进程环境变量兜底识别跨读。
+        // 生产路径由 RunAsync 显式传入 Environment.GetEnvironmentVariable；
+        // 单元测试不传时不读取宿主真实环境变量，保证在 Cursor 内跑测试也零污染。
+        if (readEnv is not null)
+        {
+            return HasCursorEnvironment(readEnv);
+        }
+
+        return false;
+    }
+
+    private static bool HasCursorEnvironment(Func<string, string?> readEnv)
+    {
+        try
+        {
+            string[] cursorKeys = ["CURSOR_TRACE_ID", "CURSOR_CLI", "CURSOR_AGENT", "CURSOR_SESSION_ID"];
+            foreach (var key in cursorKeys)
+            {
+                if (!string.IsNullOrWhiteSpace(readEnv(key)))
+                {
+                    return true;
+                }
+            }
+
+            var termProgram = readEnv("TERM_PROGRAM");
+            return !string.IsNullOrWhiteSpace(termProgram)
+                && termProgram.Equals("cursor", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private static bool HasCursorHookFields(JsonNode? node)

@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>AgentCue Browser Bridge</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --fg: #1d1d1f;
+      --fg-muted: #6e6e73;
+      --bg: #fbfcff;
+      --card: #f2f3f7;
+      --stroke: rgba(0, 0, 0, 0.1);
+      --ok: #12a594;
+      --warn: #b3261e;
+      --accent: #0a84ff;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --fg: #f5f5f7;
+        --fg-muted: #98989d;
+        --bg: #1c1c1e;
+        --card: #2c2c2e;
+        --stroke: rgba(255, 255, 255, 0.12);
+        --ok: #30d158;
+        --warn: #ff453a;
+        --accent: #0a84ff;
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      width: 268px;
+      margin: 0;
+      padding: 14px;
+      font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      color: var(--fg);
+      background: var(--bg);
+    }
+
+    h1 {
+      margin: 0 0 12px;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .status {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+      background: var(--card);
+      border: 1px solid var(--stroke);
+      border-radius: 8px;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--fg-muted);
+      flex: 0 0 auto;
+    }
+
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+
+    .status-text { flex: 1 1 auto; }
+    .status-port { color: var(--fg-muted); font-size: 11px; }
+
+    label {
+      display: block;
+      margin-bottom: 5px;
+      font-size: 11.5px;
+      color: var(--fg-muted);
+    }
+
+    input[type="text"] {
+      width: 100%;
+      padding: 6px 8px;
+      margin-bottom: 10px;
+      font: inherit;
+      color: var(--fg);
+      background: var(--card);
+      border: 1px solid var(--stroke);
+      border-radius: 6px;
+      outline: none;
+    }
+
+    input[type="text"]:focus { border-color: var(--accent); }
+
+    button {
+      width: 100%;
+      padding: 7px 10px;
+      font: inherit;
+      font-weight: 500;
+      color: #fff;
+      background: var(--accent);
+      border: 0;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    button.secondary {
+      color: var(--fg);
+      background: var(--card);
+      border: 1px solid var(--stroke);
+      margin-top: 8px;
+    }
+
+    button:hover { filter: brightness(1.06); }
+    button:active { transform: scale(0.985); }
+    button:disabled { opacity: 0.55; cursor: default; }
+
+    button.hidden { display: none; }
+
+    .hint {
+      margin: 9px 0 0;
+      font-size: 11px;
+      color: var(--fg-muted);
+      min-height: 15px;
+    }
+
+    .capture {
+      margin-top: 10px;
+      padding: 7px 9px;
+      font-size: 10.5px;
+      line-height: 1.5;
+      color: var(--fg-muted);
+      background: var(--card);
+      border: 1px solid var(--stroke);
+      border-radius: 6px;
+      word-break: break-all;
+    }
+
+    .capture strong {
+      color: var(--fg);
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <h1>AgentCue Browser Bridge</h1>
+
+  <div class="status">
+    <span id="dot" class="dot"></span>
+    <span id="statusText" class="status-text">检测中…</span>
+    <span id="statusPort" class="status-port"></span>
+  </div>
+
+  <button id="pairBtn" class="hidden" type="button">一键连接 AgentCue</button>
+
+  <label for="envLabel">环境备注（可选）</label>
+  <input id="envLabel" type="text" placeholder="例如：环境A / 客户B" autocomplete="off" />
+
+  <button id="testBtn" type="button">发送测试卡片</button>
+  <p class="hint" id="hint"></p>
+
+  <div class="capture" id="capture">最近捕获：暂无页面捕获</div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

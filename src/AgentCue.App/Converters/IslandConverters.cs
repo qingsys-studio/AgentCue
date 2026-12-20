@@ -161,9 +161,22 @@ public sealed class CardSubtitleConverter : IValueConverter
     {
         if (value is AgentTaskEvent task)
         {
-            if (!string.IsNullOrWhiteSpace(task.Subtitle))
+            var subtitle = task.Subtitle;
+            var isLegacyWebSubtitle = string.Equals(subtitle, "网页生成中", StringComparison.Ordinal)
+                || string.Equals(subtitle, "网页生成完成", StringComparison.Ordinal);
+            if (!string.IsNullOrWhiteSpace(subtitle) && !isLegacyWebSubtitle)
             {
-                return task.Subtitle!;
+                return subtitle!;
+            }
+
+            if (IsBrowserChatEvent(task))
+            {
+                var webKey = task.IsActionRequired
+                    ? "Island.CardActionRequiredSubtitle"
+                    : task.IsRunning
+                        ? "Island.WebRunningSubtitle"
+                        : "Island.WebCompletedSubtitle";
+                return _l10n.Get(webKey);
             }
 
             var key = task.IsActionRequired
@@ -177,6 +190,19 @@ public sealed class CardSubtitleConverter : IValueConverter
         return value is string text && !string.IsNullOrWhiteSpace(text)
             ? text
             : _l10n.Get("Island.CardDefaultSubtitle");
+    }
+
+    private static bool IsBrowserChatEvent(AgentTaskEvent task)
+    {
+        if (task.RoutePayload is not null
+            && (task.RoutePayload.ContainsKey("tabDomain")
+                || task.RoutePayload.ContainsKey("tabTitle")
+                || task.RoutePayload.ContainsKey("channel")))
+        {
+            return true;
+        }
+
+        return task.ContextKey.StartsWith("browser-tab:", StringComparison.OrdinalIgnoreCase);
     }
 
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)

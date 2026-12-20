@@ -42,16 +42,21 @@ public sealed class TerminalWindowActivator : ITargetActivator
     private readonly Func<IReadOnlyList<DesktopWindow>> _enumerateWindows;
     private readonly Func<IntPtr, bool> _activate;
     private readonly Func<IntPtr, bool> _isVisible;
+    private readonly Action<string> _log;
 
     public TerminalWindowActivator(
         Func<IReadOnlyList<DesktopWindow>>? enumerateWindows = null,
         Func<IntPtr, bool>? activate = null,
-        Func<IntPtr, bool>? isVisible = null)
+        Func<IntPtr, bool>? isVisible = null,
+        Action<string>? log = null)
     {
         _enumerateWindows = enumerateWindows ?? EnumerateRealWindows;
         _activate = activate ?? Win32Native.TryRestoreAndForeground;
         _isVisible = isVisible ?? Win32Native.IsWindowVisibleSafe;
+        _log = log ?? NoOpLog;
     }
+
+    private static readonly Action<string> NoOpLog = _ => { };
 
     public bool CanHandle(string routeType)
     {
@@ -64,24 +69,28 @@ public sealed class TerminalWindowActivator : ITargetActivator
         ct.ThrowIfCancellationRequested();
 
         var windows = SafeEnumerate();
+        var sourceId = NormalizeSource(Read(payload, "sourceId") ?? Read(payload, "SourceId"));
 
         // 1) 精确句柄直达：只认它，绝不因为句柄失效就误切到别的终端窗口。
         if (TryParseHwnd(Read(payload, "terminalHwnd"), out var precise)
             && _isVisible(precise)
             && IsStillTargetable(windows, precise))
         {
-            return Task.FromResult(_activate(precise));
+            var ok = _activate(precise);
+            LogRoute(windows, sourceId, "precise-hwnd", precise, ok);
+            return Task.FromResult(ok);
         }
 
         // 2) 多窗口打分。
         var scored = SelectByScore(windows, payload);
         if (scored != IntPtr.Zero)
         {
-            return Task.FromResult(_activate(scored));
+            var ok = _activate(scored);
+            LogRoute(windows, sourceId, "score", scored, ok);
+            return Task.FromResult(ok);
         }
 
         // 2b) CLI 来源在句柄和标题都对不上时，回退到最近活跃的终端主窗口（枚举顺序即 Z 序）。
-        var sourceId = NormalizeSource(Read(payload, "sourceId") ?? Read(payload, "SourceId"));
         if (IsCliSource(sourceId))
         {
             var recent = windows.FirstOrDefault(window =>
@@ -90,14 +99,53 @@ public sealed class TerminalWindowActivator : ITargetActivator
                 && WorkspaceWindowActivator.IsTerminalProcess(window.ProcessName));
             if (recent.Hwnd != IntPtr.Zero)
             {
-                return Task.FromResult(_activate(recent.Hwnd));
+                var ok = _activate(recent.Hwnd);
+                LogRoute(windows, sourceId, "recent-terminal", recent.Hwnd, ok);
+                return Task.FromResult(ok);
             }
         }
 
         // 3) 兜底：通用 app-window 逻辑。
         var fallbackPayload = BuildFallbackPayload(payload);
         var hwnd = AppWindowActivator.SelectWindow(windows, fallbackPayload);
-        return Task.FromResult(hwnd != IntPtr.Zero && _activate(hwnd));
+        var activated = hwnd != IntPtr.Zero && _activate(hwnd);
+        LogRoute(windows, sourceId, hwnd != IntPtr.Zero ? "app-fallback" : "none", hwnd, activated);
+        return Task.FromResult(activated);
+    }
+
+    private void LogRoute(
+        IReadOnlyList<DesktopWindow> windows,
+        string sourceId,
+        string rule,
+        IntPtr hwnd,
+        bool activated)
+    {
+        try
+        {
+            var targetName = "-";
+            if (hwnd != IntPtr.Zero)
+            {
+                foreach (var window in windows)
+                {
+                    if (window.Hwnd == hwnd)
+                    {
+                        targetName = window.ProcessName;
+                        break;
+                    }
+                }
+            }
+
+            _log(
+                "routeType=terminal"
+                + " sourceId=" + (string.IsNullOrWhiteSpace(sourceId) ? "-" : sourceId)
+                + " rule=" + rule
+                + " hwnd=0x" + hwnd.ToInt64().ToString("X", CultureInfo.InvariantCulture)
+                + " target=" + targetName
+                + " activated=" + (activated ? "1" : "0"));
+        }
+        catch (Exception)
+        {
+        }
     }
 
     /// <summary>

@@ -13,21 +13,26 @@ public sealed class HwndWindowActivator : ITargetActivator
     private readonly Func<IntPtr, bool> _isWindow;
     private readonly Func<IntPtr, bool> _activate;
     private readonly Func<IReadOnlyList<DesktopWindow>> _enumerateWindows;
+    private readonly Action<string> _log;
 
-    public HwndWindowActivator()
-        : this(null, null, null)
+    public HwndWindowActivator(Action<string>? log = null)
+        : this(null, null, null, log)
     {
     }
 
     public HwndWindowActivator(
         Func<IntPtr, bool>? isWindow,
         Func<IntPtr, bool>? activate,
-        Func<IReadOnlyList<DesktopWindow>>? enumerateWindows)
+        Func<IReadOnlyList<DesktopWindow>>? enumerateWindows,
+        Action<string>? log = null)
     {
         _isWindow = isWindow ?? Win32Native.IsWindowAlive;
         _activate = activate ?? Win32Native.TryRestoreAndForeground;
         _enumerateWindows = enumerateWindows ?? EnumerateRealWindows;
+        _log = log ?? NoOpLog;
     }
+
+    private static readonly Action<string> NoOpLog = _ => { };
 
     public bool CanHandle(string routeType)
     {
@@ -39,21 +44,44 @@ public sealed class HwndWindowActivator : ITargetActivator
         ArgumentNullException.ThrowIfNull(payload);
         ct.ThrowIfCancellationRequested();
 
+        payload.TryGetValue("sourceId", out var sourceId);
+
         // 句柄仍存活时只唤醒它。置前失败也不改走别的窗口，避免点错进程。
         if (payload.TryGetValue("hwnd", out var text)
             && TryParseHwnd(text, out var hwnd)
             && _isWindow(hwnd))
         {
-            return Task.FromResult(_activate(hwnd));
+            var ok = _activate(hwnd);
+            LogRoute(sourceId, "hwnd-alive", hwnd, ok);
+            return Task.FromResult(ok);
         }
 
         var fallback = WorkspaceWindowActivator.SelectFallbackWindow(_enumerateWindows(), payload);
         if (fallback == IntPtr.Zero)
         {
+            LogRoute(sourceId, "none", IntPtr.Zero, false);
             return Task.FromResult(false);
         }
 
-        return Task.FromResult(_activate(fallback));
+        var fallbackOk = _activate(fallback);
+        LogRoute(sourceId, "fallback", fallback, fallbackOk);
+        return Task.FromResult(fallbackOk);
+    }
+
+    private void LogRoute(string? sourceId, string rule, IntPtr hwnd, bool activated)
+    {
+        try
+        {
+            _log(
+                "routeType=hwnd"
+                + " sourceId=" + (string.IsNullOrWhiteSpace(sourceId) ? "-" : sourceId)
+                + " rule=" + rule
+                + " hwnd=0x" + hwnd.ToInt64().ToString("X", CultureInfo.InvariantCulture)
+                + " activated=" + (activated ? "1" : "0"));
+        }
+        catch (Exception)
+        {
+        }
     }
 
     /// <summary>句柄是否仍指向一个存在的窗口。</summary>

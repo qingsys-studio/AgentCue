@@ -545,6 +545,7 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         SetField(ref _latestTitle, latest is null ? string.Empty : LocalizeTitle(latest).Title, nameof(LatestTitle));
         RefreshPillCaption();
 
+        // 语言切换属于低频显式操作，需要重建列表触发 CardSubtitleConverter / TaskStateLabelConverter 重新求值。
         Tasks.Clear();
         foreach (var item in OrderForDisplay(snapshot))
         {
@@ -638,11 +639,7 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
     private void ApplySnapshot(IReadOnlyList<AgentTaskEvent> items)
     {
         _lastSnapshot = items.ToArray();
-        Tasks.Clear();
-        foreach (var item in OrderForDisplay(items))
-        {
-            Tasks.Add(LocalizeTitle(item));
-        }
+        SyncTasksInPlace(OrderForDisplay(items).Select(LocalizeTitle).ToArray());
 
         PendingCount = items.Count;
         var latest = items.Count == 0 ? null : items.MaxBy(item => item.Timestamp);
@@ -677,6 +674,69 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
         VisualState = AfterQueueChanged(VisualState, items.Count);
     }
 
+    /// <summary>
+    /// 按 <c>EventId</c> 原地同步 <see cref="Tasks"/>，避免每次心跳执行 <c>Clear()</c> 销毁重建
+    /// 全部 WPF 卡片和关闭按钮（<c>×</c>），防止高频刷新吞掉用户的点击事件。
+    /// </summary>
+    private void SyncTasksInPlace(IReadOnlyList<AgentTaskEvent> desired)
+    {
+        var desiredIds = new HashSet<string>(desired.Count, StringComparer.Ordinal);
+        foreach (var item in desired)
+        {
+            desiredIds.Add(item.EventId);
+        }
+
+        for (var i = Tasks.Count - 1; i >= 0; i--)
+        {
+            if (!desiredIds.Contains(Tasks[i].EventId))
+            {
+                Tasks.RemoveAt(i);
+            }
+        }
+
+        for (var i = 0; i < desired.Count; i++)
+        {
+            var target = desired[i];
+            var existingIndex = -1;
+            for (var j = i; j < Tasks.Count; j++)
+            {
+                if (string.Equals(Tasks[j].EventId, target.EventId, StringComparison.Ordinal))
+                {
+                    existingIndex = j;
+                    break;
+                }
+            }
+
+            if (existingIndex < 0)
+            {
+                Tasks.Insert(i, target);
+                continue;
+            }
+
+            if (existingIndex != i)
+            {
+                Tasks.Move(existingIndex, i);
+            }
+
+            if (!TaskDisplayEquals(Tasks[i], target))
+            {
+                Tasks[i] = target;
+            }
+        }
+    }
+
+    private static bool TaskDisplayEquals(AgentTaskEvent left, AgentTaskEvent right)
+    {
+        return string.Equals(left.EventId, right.EventId, StringComparison.Ordinal)
+            && string.Equals(left.SourceId, right.SourceId, StringComparison.Ordinal)
+            && string.Equals(left.ContextKey, right.ContextKey, StringComparison.Ordinal)
+            && string.Equals(left.Title, right.Title, StringComparison.Ordinal)
+            && string.Equals(left.Subtitle, right.Subtitle, StringComparison.Ordinal)
+            && left.State == right.State
+            && string.Equals(left.NormalizedKind, right.NormalizedKind, StringComparison.Ordinal)
+            && left.Timestamp == right.Timestamp;
+    }
+
     private static int DisplayRank(AgentTaskEvent item)
     {
         if (item.IsActionRequired)
@@ -696,7 +756,9 @@ public sealed class IslandViewModel : INotifyPropertyChanged, IDisposable
 
     private void RefreshPillCaption()
     {
-        var caption = _pendingCount >= 2 ? BuildCountSummary() : _latestTitle;
+        // 无论 1 条还是多条任务，收起态胶囊统一显示状态计数（如「运行中 1」/「1 Running」），
+        // 保持紧凑一致且随中英文切换实时刷新。
+        var caption = _pendingCount > 0 ? BuildCountSummary() : string.Empty;
         SetField(ref _pillCaption, caption, nameof(PillCaption));
     }
 

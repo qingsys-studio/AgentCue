@@ -74,35 +74,32 @@
               ③ Surface.Hover  悬停再深一档
               ④ Surface.Sunken 徽标/凹陷
         -->
-        <SolidColorBrush x:Key="Surface.Base" Color="#B3FBFCFF"/>
-        <SolidColorBrush x:Key="Surface.Raised" Color="#E0F6F7FD"/>
-        <SolidColorBrush x:Key="Surface.Hover" Color="#E8EDEFF9"/>
-        <SolidColorBrush x:Key="Surface.Sunken" Color="#D9F2F4FB"/>
+        <!-- 午夜靛蓝（Midnight Slate）表面层级 Token -->
+        <SolidColorBrush x:Key="Surface.Base" Color="#EB141A29"/>
+        <SolidColorBrush x:Key="Surface.Raised" Color="#F21E2638"/>
+        <SolidColorBrush x:Key="Surface.Hover" Color="#FF273147"/>
+        <SolidColorBrush x:Key="Surface.Sunken" Color="#2494A3B8"/>
 
-        <!-- hairline 描边：浅色模式下用低透明度黑，0.5px 观感 -->
-        <SolidColorBrush x:Key="Stroke.Hairline" Color="#14000000"/>
-        <SolidColorBrush x:Key="Stroke.Inner" Color="#0D000000"/>
+        <!-- hairline 描边：深底上用冷银蓝低透明细边 -->
+        <SolidColorBrush x:Key="Stroke.Hairline" Color="#2694A3B8"/>
+        <SolidColorBrush x:Key="Stroke.Inner" Color="#1F94A3B8"/>
 
-        <!--
-            Rim Light：浅色模式下的顶部高光几乎不可见（白底之上没有可提亮的空间），
-            因此这里改为「外轮廓细描边」——顶部略深、底部更淡，
-            让浅色浮层在白底网页上仍有清晰但克制的边界。
-        -->
+        <!-- 外轮廓细描边：顶部微亮、底部收敛 -->
         <LinearGradientBrush x:Key="Glass.Rim" StartPoint="0.5,0" EndPoint="0.5,1">
-            <GradientStop Color="#1F000000" Offset="0"/>
-            <GradientStop Color="#14000000" Offset="0.5"/>
-            <GradientStop Color="#0A000000" Offset="1"/>
+            <GradientStop Color="#4294A3B8" Offset="0"/>
+            <GradientStop Color="#2694A3B8" Offset="0.5"/>
+            <GradientStop Color="#1494A3B8" Offset="1"/>
         </LinearGradientBrush>
 
-        <!-- 文字：按 visual-design.md 的 light 档（#1D1D1F / #6E6E73 / #AEAEB2） -->
-        <SolidColorBrush x:Key="Glass.TextPrimary" Color="#FF1D1D1F"/>
-        <SolidColorBrush x:Key="Glass.TextSecondary" Color="#FF6E6E73"/>
-        <SolidColorBrush x:Key="Glass.TextMuted" Color="#FF8E8E93"/>
+        <!-- 文字层级：深底高对比冷白 / 柔靛灰 / 弱灰 -->
+        <SolidColorBrush x:Key="Glass.TextPrimary" Color="#FFEEF2FF"/>
+        <SolidColorBrush x:Key="Glass.TextSecondary" Color="#FF94A3B8"/>
+        <SolidColorBrush x:Key="Glass.TextMuted" Color="#FF64748B"/>
 
-        <!-- 兼容旧键：卡片样式仍引用这两个名字（带色调的云白） -->
-        <SolidColorBrush x:Key="Glass.Card" Color="#E0F6F7FD"/>
-        <SolidColorBrush x:Key="Glass.CardHover" Color="#E8EDEFF9"/>
-        <SolidColorBrush x:Key="Glass.CardStroke" Color="#0D000000"/>
+        <!-- 兼容旧键：卡片样式引用的午夜靛蓝卡片面 -->
+        <SolidColorBrush x:Key="Glass.Card" Color="#F21E2638"/>
+        <SolidColorBrush x:Key="Glass.CardHover" Color="#FF273147"/>
+        <SolidColorBrush x:Key="Glass.CardStroke" Color="#1F94A3B8"/>
 
         <!--
             ============================================================
@@ -222,13 +219,13 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Thumb">
-                        <Border x:Name="Bar" CornerRadius="2.5" Background="#33000000"/>
+                        <Border x:Name="Bar" CornerRadius="2.5" Background="#4D94A3B8"/>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bar" Property="Background" Value="#66000000"/>
+                                <Setter TargetName="Bar" Property="Background" Value="#8C94A3B8"/>
                             </Trigger>
                             <Trigger Property="IsDragging" Value="True">
-                                <Setter TargetName="Bar" Property="Background" Value="#66000000"/>
+                                <Setter TargetName="Bar" Property="Background" Value="#8C94A3B8"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -307,8 +304,8 @@
         -->
         <Style x:Key="GhostButton" TargetType="Button">
             <Setter Property="Foreground" Value="{StaticResource Glass.TextSecondary}"/>
-            <Setter Property="Background" Value="#D1FFFFFF"/>
-            <Setter Property="BorderBrush" Value="#1F000000"/>
+            <Setter Property="Background" Value="#1F94A3B8"/>
+            <Setter Property="BorderBrush" Value="#2E94A3B8"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="9,3"/>
             <Setter Property="FontSize" Value="11.5"/>
@@ -353,7 +350,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Row" Background="{StaticResource Glass.Card}"
-                                BorderBrush="#1F000000"
+                                BorderBrush="#1F94A3B8"
                                 BorderThickness="1"
                                 CornerRadius="8" Padding="9,8">
                             <ContentPresenter/>
@@ -361,7 +358,7 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Row" Property="Background" Value="{StaticResource Glass.CardHover}"/>
-                                <Setter TargetName="Row" Property="BorderBrush" Value="#2E000000"/>
+                                <Setter TargetName="Row" Property="BorderBrush" Value="#3D94A3B8"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -410,27 +407,27 @@
                 <RectangleGeometry Rect="0,0,120,6" RadiusX="3" RadiusY="3"/>
             </Grid.Clip>
 
-            <!-- 底色：浅灰，中段略深，形成轻微的体积感 -->
+            <!-- 底色：深午夜靛蓝 -->
             <Border CornerRadius="3">
                 <Border.Background>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                        <GradientStop Color="#FFE4E6EC" Offset="0"/>
-                        <GradientStop Color="#FFD3D6DE" Offset="0.5"/>
-                        <GradientStop Color="#FFE4E6EC" Offset="1"/>
+                        <GradientStop Color="#FF141A29" Offset="0"/>
+                        <GradientStop Color="#FF22304A" Offset="0.5"/>
+                        <GradientStop Color="#FF141A29" Offset="1"/>
                     </LinearGradientBrush>
                 </Border.Background>
             </Border>
 
-            <!-- 流动光带：窄带高光扫过，浅色下用柔和的白+浅蓝灰 -->
+            <!-- 流动光带：柔靛蓝高光扫过 -->
             <Border x:Name="IdleBarSheen" Width="60" HorizontalAlignment="Left"
-                    CornerRadius="3" Opacity="0.9">
+                    CornerRadius="3" Opacity="0.95">
                 <Border.Background>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                        <GradientStop Color="#00A8B4C8" Offset="0"/>
-                        <GradientStop Color="#55A8B4C8" Offset="0.35"/>
-                        <GradientStop Color="#CC8FA8C8" Offset="0.5"/>
-                        <GradientStop Color="#55A8B4C8" Offset="0.65"/>
-                        <GradientStop Color="#00A8B4C8" Offset="1"/>
+                        <GradientStop Color="#0060A5FA" Offset="0"/>
+                        <GradientStop Color="#6660A5FA" Offset="0.35"/>
+                        <GradientStop Color="#E693C5FD" Offset="0.5"/>
+                        <GradientStop Color="#6660A5FA" Offset="0.65"/>
+                        <GradientStop Color="#0060A5FA" Offset="1"/>
                     </LinearGradientBrush>
                 </Border.Background>
                 <Border.RenderTransform>
@@ -438,8 +435,8 @@
                 </Border.RenderTransform>
             </Border>
 
-            <!-- 描边：浅色下用极淡黑边界定 -->
-            <Border CornerRadius="3" BorderThickness="1" BorderBrush="#14000000"/>
+            <!-- 描边：深底冷银细边 -->
+            <Border CornerRadius="3" BorderThickness="1" BorderBrush="#3394A3B8"/>
         </Grid>
 
         <!--
@@ -479,7 +476,7 @@
             -->
             <Border x:Name="PillHalo" CornerRadius="17" BorderThickness="1" Opacity="0"
                     IsHitTestVisible="False"
-                    BorderBrush="#26000000"
+                    BorderBrush="#4060A5FA"
                     RenderTransformOrigin="0.5,0.5">
                 <Border.RenderTransform>
                     <ScaleTransform x:Name="PillHaloScale" ScaleX="1.0" ScaleY="1.0"/>
@@ -490,11 +487,8 @@
             <Border CornerRadius="17" BorderThickness="1"
                     BorderBrush="{StaticResource Glass.Rim}">
                 <Grid>
-                    <!--
-                        胶囊底色：带冷蓝紫调的云白（非纯白）。
-                        胶囊是单层结构，没有卡片再叠一层，因此用 92% 保证主文案清晰。
-                    -->
-                    <Border x:Name="PillTintLayer" CornerRadius="17" Background="#EBF9FAFF"/>
+                    <!-- 胶囊底色：午夜靛蓝 -->
+                    <Border x:Name="PillTintLayer" CornerRadius="17" Background="#EB141A29"/>
 
                     <!--
                         状态色微光层：保留元素（Storyboard 以它为动画目标），但不给填充。
@@ -550,9 +544,9 @@
                     <Border x:Name="PillBreathTint" CornerRadius="17" Opacity="0" IsHitTestVisible="False">
                         <Border.Background>
                             <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                <GradientStop Color="#5A8FA8D8" Offset="0"/>
-                                <GradientStop Color="#3FA8B8E0" Offset="0.55"/>
-                                <GradientStop Color="#5AC8B8E8" Offset="1"/>
+                                <GradientStop Color="#2960A5FA" Offset="0"/>
+                                <GradientStop Color="#172DD4BF" Offset="0.55"/>
+                                <GradientStop Color="#29818CF8" Offset="1"/>
                             </LinearGradientBrush>
                         </Border.Background>
                     </Border>
@@ -661,7 +655,7 @@
                                                             BorderBrush="{Binding Converter={StaticResource SourceBadgeBrush}, ConverterParameter=stroke}">
                                                         <TextBlock Text="{Binding Converter={StaticResource SourceBadgeText}}"
                                                                    FontSize="9" FontWeight="SemiBold"
-                                                                   Foreground="{Binding Converter={StaticResource SourceBadgeBrush}, ConverterParameter=stroke}"/>
+                                                                   Foreground="{Binding Converter={StaticResource SourceBadgeBrush}, ConverterParameter=foreground}"/>
                                                     </Border>
                                                 </Grid>
                                                 <TextBlock Text="{Binding Converter={StaticResource CardSubtitle}}"
@@ -687,20 +681,20 @@
                                                                     <!-- 浅色底用深一档的同色系，保证小圆点仍清晰可见 -->
                                                                     <Style.Triggers>
                                                                         <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Running}">
-                                                                            <Setter Property="Fill" Value="#FF0A84FF"/>
+                                                                            <Setter Property="Fill" Value="#FF60A5FA"/>
                                                                         </DataTrigger>
                                                                         <DataTrigger Binding="{Binding IsRunning}" Value="True">
-                                                                            <Setter Property="Fill" Value="#FF0A84FF"/>
+                                                                            <Setter Property="Fill" Value="#FF60A5FA"/>
                                                                         </DataTrigger>
                                                                         <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Failed}">
-                                                                            <Setter Property="Fill" Value="#FFFF3B30"/>
+                                                                            <Setter Property="Fill" Value="#FFF87171"/>
                                                                         </DataTrigger>
                                                                         <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Completed}">
-                                                                            <Setter Property="Fill" Value="#FF12A594"/>
+                                                                            <Setter Property="Fill" Value="#FF2DD4BF"/>
                                                                         </DataTrigger>
                                                                         <!-- 放最后：待确认优先于任何任务态配色。 -->
                                                                         <DataTrigger Binding="{Binding IsActionRequired}" Value="True">
-                                                                            <Setter Property="Fill" Value="#FFFF9500"/>
+                                                                            <Setter Property="Fill" Value="#FFFB923C"/>
                                                                         </DataTrigger>
                                                                     </Style.Triggers>
                                                                 </Style>
@@ -718,19 +712,19 @@
                                                                     -->
                                                                     <Style.Triggers>
                                                                         <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Running}">
-                                                                            <Setter Property="Foreground" Value="#FF0A6E9E"/>
+                                                                            <Setter Property="Foreground" Value="#FF60A5FA"/>
                                                                         </DataTrigger>
                                                                         <DataTrigger Binding="{Binding IsRunning}" Value="True">
-                                                                            <Setter Property="Foreground" Value="#FF0A6E9E"/>
+                                                                            <Setter Property="Foreground" Value="#FF60A5FA"/>
                                                                         </DataTrigger>
                                                                         <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Failed}">
-                                                                            <Setter Property="Foreground" Value="#FFB3261E"/>
+                                                                            <Setter Property="Foreground" Value="#FFF87171"/>
                                                                         </DataTrigger>
                                                                         <DataTrigger Binding="{Binding State}" Value="{x:Static models:AgentTaskState.Completed}">
-                                                                            <Setter Property="Foreground" Value="#FF0F7B6C"/>
+                                                                            <Setter Property="Foreground" Value="#FF2DD4BF"/>
                                                                         </DataTrigger>
                                                                         <DataTrigger Binding="{Binding IsActionRequired}" Value="True">
-                                                                            <Setter Property="Foreground" Value="#FF9A6400"/>
+                                                                            <Setter Property="Foreground" Value="#FFFB923C"/>
                                                                         </DataTrigger>
                                                                     </Style.Triggers>
                                                                 </Style>
@@ -742,14 +736,14 @@
                                                                    FontSize="10" Foreground="{StaticResource Glass.TextMuted}"
                                                                    VerticalAlignment="Center"/>
                                                     </StackPanel>
-                                                    <!-- 待确认：唯一保留的强调徽标，浅色下用浅琥珀底 + 深琥珀字 -->
+                                                    <!-- 待确认：深底琥珀微光角标 -->
                                                     <Border Grid.Column="1" Margin="8,0,0,0" Padding="5,0" CornerRadius="4"
-                                                            VerticalAlignment="Center" Background="#1AFF9500"
-                                                            BorderBrush="#66FF9500" BorderThickness="1"
+                                                            VerticalAlignment="Center" Background="#26FB923C"
+                                                            BorderBrush="#66FB923C" BorderThickness="1"
                                                             HorizontalAlignment="Right"
                                                             Visibility="{Binding IsActionRequired, Converter={StaticResource BoolVisibility}}">
                                                         <TextBlock Text="{Binding DataContext.ActionRequiredBadge, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                   FontSize="9" FontWeight="SemiBold" Foreground="#FF9A6400"/>
+                                                                   FontSize="9" FontWeight="SemiBold" Foreground="#FFFDBA74"/>
                                                     </Border>
                                                 </Grid>
                                             </StackPanel>
@@ -775,9 +769,9 @@
             <Border x:Name="ShellBreathTint" CornerRadius="18" Opacity="0" IsHitTestVisible="False">
                 <Border.Background>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#5A8FA8D8" Offset="0"/>
-                        <GradientStop Color="#3FA8B8E0" Offset="0.55"/>
-                        <GradientStop Color="#5AC8B8E8" Offset="1"/>
+                        <GradientStop Color="#2960A5FA" Offset="0"/>
+                        <GradientStop Color="#172DD4BF" Offset="0.55"/>
+                        <GradientStop Color="#29818CF8" Offset="1"/>
                     </LinearGradientBrush>
                 </Border.Background>
             </Border>

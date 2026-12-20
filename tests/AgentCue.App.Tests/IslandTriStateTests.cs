@@ -75,19 +75,66 @@ public class IslandTriStateTests
     }
 
     [Fact]
-    public void SingleTask_CollapsedCaption_UsesThatTitle()
+    public void SingleTask_CollapsedCaption_ShowsStatusCount_AndFollowsLanguage()
     {
+        var l10n = new LocalizationService("zh-CN", regionHint: () => "zh-CN");
         var engine = new TaskQueueEngine(new MemoryStore(), TimeSpan.FromMilliseconds(1));
         using var vm = new IslandViewModel(
             engine,
             Dispatcher.CurrentDispatcher,
-            localization: new LocalizationService("zh-CN", regionHint: () => "zh-CN"));
+            localization: l10n);
 
         vm.Sync([Event("only-one", AgentTaskKind.Running, T0, "026-AgentCue")]);
 
         Assert.Equal(1, vm.PendingCount);
-        Assert.Equal("026-AgentCue", vm.PillCaption);
+        Assert.Equal("运行中 1", vm.PillCaption);
         Assert.Equal("1", vm.BadgeText);
+
+        l10n.SetLanguage("en-US");
+        Assert.Equal("1 Running", vm.PillCaption);
+
+        vm.Sync([Event("only-done", AgentTaskKind.Completed, T0.AddSeconds(1), "026-AgentCue")]);
+        Assert.Equal("1 Done", vm.PillCaption);
+
+        l10n.SetLanguage("zh-CN");
+        Assert.Equal("已完成 1", vm.PillCaption);
+    }
+
+    [Fact]
+    public void WebCardSubtitle_UsesLocalizedReplyWording_AndReplacesLegacyText()
+    {
+        var l10n = new LocalizationService("zh-CN", regionHint: () => "zh-CN");
+        var converter = new AgentCue.App.Converters.CardSubtitleConverter(l10n);
+
+        var webRunning = new AgentTaskEvent(
+            "web-1",
+            "gemini",
+            "browser-tab:10",
+            "多智能体灵动岛 - Google Gemini",
+            string.Empty,
+            AgentTaskState.Running,
+            T0,
+            "workspace",
+            new Dictionary<string, string> { ["tabDomain"] = "gemini.google.com", ["channel"] = "xhr" },
+            AgentTaskKind.Running);
+        var legacyCompleted = new AgentTaskEvent(
+            "web-2",
+            "gemini",
+            "browser-tab:10",
+            "多智能体灵动岛 - Google Gemini",
+            "网页生成完成",
+            AgentTaskState.Completed,
+            T0.AddSeconds(5),
+            "workspace",
+            new Dictionary<string, string> { ["tabDomain"] = "gemini.google.com" },
+            AgentTaskKind.Completed);
+
+        Assert.Equal("正在回复中", converter.Convert(webRunning, typeof(string), null, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal("回复已完成", converter.Convert(legacyCompleted, typeof(string), null, System.Globalization.CultureInfo.InvariantCulture));
+
+        l10n.SetLanguage("en-US");
+        Assert.Equal("Replying…", converter.Convert(webRunning, typeof(string), null, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal("Reply ready", converter.Convert(legacyCompleted, typeof(string), null, System.Globalization.CultureInfo.InvariantCulture));
     }
 
     [Fact]

@@ -171,13 +171,20 @@ public partial class App : Application
             var trialState = _trial.Evaluate();
 
             var engine = new TaskQueueEngine(new JsonFileQueueStore(paths.QueueSnapshotPath), rules);
+            Action<string>? routerLog = rules.EnableDiagnosticsLog
+                ? message => DiagnosticLog.Write("router", message)
+                : null;
+            var tabSwitcher = new BrowserTabUiaSwitcher(diagnosticsEnabled: rules.EnableDiagnosticsLog);
             var router = new TaskRouter(
             [
-                new HwndWindowActivator(),
-                new WorkspaceWindowActivator(),
+                new HwndWindowActivator(log: routerLog),
+                new WorkspaceWindowActivator(
+                    log: routerLog,
+                    tabSwitcher: tabSwitcher),
                 new AppWindowActivator(
-                    tabSwitcher: new BrowserTabUiaSwitcher(diagnosticsEnabled: rules.EnableDiagnosticsLog)),
-                new TerminalWindowActivator()
+                    tabSwitcher: tabSwitcher,
+                    log: routerLog ?? (_ => { })),
+                new TerminalWindowActivator(log: routerLog)
             ]);
             var viewModel = new IslandViewModel(
                 engine,
@@ -200,7 +207,8 @@ public partial class App : Application
                     rules,
                     openCodePermissionTitle: localization.Get("Hook.PermissionTitle"),
                     confirmedResumeSubtitle: () => localization.Get("Emit.ConfirmedResume"),
-                    hostLocator: DesktopHostLookup.Locate);
+                    hostLocator: DesktopHostLookup.Locate,
+                    browserPairingPrompt: new BrowserPairingPrompt());
                 _host = host;
                 await host.StartAsync(CancellationToken.None).ConfigureAwait(true);
                 _environmentCheck = new EnvironmentSelfCheckService(

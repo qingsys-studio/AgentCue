@@ -6,7 +6,11 @@ namespace AgentCue.Core.Diagnostics;
 
 public static class DiagnosticLog
 {
-    public const int MaxBytes = 1024 * 1024;
+    /// <summary>单个日志文件上限。超过即轮转归档，避免长期运行后无限膨胀。</summary>
+    public const int MaxBytes = 5 * 1024 * 1024;
+
+    /// <summary>轮转保留的归档份数（<c>.1</c> 最新，<c>.3</c> 最旧）。</summary>
+    public const int MaxArchives = 3;
 
     private static readonly object Gate = new();
 
@@ -48,7 +52,7 @@ public static class DiagnosticLog
             {
                 if (File.Exists(path) && new FileInfo(path).Length >= MaxBytes)
                 {
-                    Trim(path);
+                    Rotate(path);
                 }
 
                 File.AppendAllText(path, line, Encoding.UTF8);
@@ -57,6 +61,46 @@ public static class DiagnosticLog
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
         }
+    }
+
+    /// <summary>
+    /// 轮转：<c>log</c> → <c>log.1</c> → <c>log.2</c> → <c>log.3</c>，最旧的被丢弃。
+    /// <para>
+    /// 用"移位"而不是"按时间戳新建文件"，是为了让路径可预测——
+    /// 排查时永远先看 <c>diagnostics.log</c>，需要历史再看 <c>.1</c>/<c>.2</c>/<c>.3</c>。
+    /// </para>
+    /// </summary>
+    private static void Rotate(string path)
+    {
+        try
+        {
+            var oldest = ArchivePath(path, MaxArchives);
+            if (File.Exists(oldest))
+            {
+                File.Delete(oldest);
+            }
+
+            for (var index = MaxArchives - 1; index >= 1; index--)
+            {
+                var source = ArchivePath(path, index);
+                if (File.Exists(source))
+                {
+                    File.Move(source, ArchivePath(path, index + 1), overwrite: true);
+                }
+            }
+
+            File.Move(path, ArchivePath(path, 1), overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 轮转失败不能阻断写日志：退化为原地截断，至少保证后续行还能落盘。
+            Trim(path);
+        }
+    }
+
+    private static string ArchivePath(string path, int index)
+    {
+        return path + "." + index.ToString(CultureInfo.InvariantCulture);
     }
 
     private static void Trim(string path)

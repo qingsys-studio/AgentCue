@@ -59,6 +59,11 @@ public sealed class AppWindowActivator : ITargetActivator
         ["chrome"] = "chrome",
         ["msedge"] = "msedge",
         ["edge"] = "msedge",
+        ["chromium"] = "chromium",
+        // 比特浏览器：官方客户端进程名 BitBrowser；部分环境用自定义内核（Chromium 变体）。
+        ["bitbrowser"] = "BitBrowser",
+        ["bit-browser"] = "BitBrowser",
+        ["bit"] = "BitBrowser",
         ["firefox"] = "firefox",
         ["brave"] = "brave",
         ["vivaldi"] = "vivaldi",
@@ -162,6 +167,9 @@ public sealed class AppWindowActivator : ITargetActivator
         var target = SelectBestWindow(windows, payload);
         if (target.Hwnd == IntPtr.Zero)
         {
+            Log(
+                "routeType=app-window appHint=" + (Read(payload, "appHint") ?? "-")
+                + " hwnd=0x0 target=- activated=0");
             return false;
         }
 
@@ -170,8 +178,19 @@ public sealed class AppWindowActivator : ITargetActivator
 
         if (!ActivateWindow(target.Hwnd))
         {
+            Log(
+                "routeType=app-window appHint=" + (Read(payload, "appHint") ?? "-")
+                + " hwnd=0x" + target.Hwnd.ToInt64().ToString("X", System.Globalization.CultureInfo.InvariantCulture)
+                + " target=" + target.ProcessName
+                + " activated=0");
             return false;
         }
+
+        Log(
+            "routeType=app-window appHint=" + (Read(payload, "appHint") ?? "-")
+            + " hwnd=0x" + target.Hwnd.ToInt64().ToString("X", System.Globalization.CultureInfo.InvariantCulture)
+            + " target=" + target.ProcessName
+            + " activated=1");
 
         // 3) 浏览器标签页渐进切换：窗口已置顶，这里失败也不能让整体变成失败。
         //    从最小化恢复时 Chromium 的 UIA 标签树需要重建时间，先让出 80ms 再尝试，
@@ -348,9 +367,7 @@ public sealed class AppWindowActivator : ITargetActivator
             return;
         }
 
-        var process = StripExtension(target.ProcessName);
-        var isChromium = process.Equals("chrome", StringComparison.OrdinalIgnoreCase)
-            || process.Equals("msedge", StringComparison.OrdinalIgnoreCase);
+        var isChromium = WorkspaceWindowActivator.IsBrowserProcess(target.ProcessName);
         if (!isChromium || !hint.IsChromiumBrowser())
         {
             return;
@@ -397,6 +414,11 @@ public sealed class AppWindowActivator : ITargetActivator
         var appName = Read(payload, "appName") ?? Read(payload, "appId");
         var processTarget = appHint is null ? NormalizeProcessName(appName) : MapToProcessName(appHint);
 
+        // 浏览器类 appHint（chrome / edge / bitbrowser / browser）要跨 Chromium 进程匹配：
+        // 比特浏览器会伪装成 Chrome UA 上报 appHint=chrome，若只认 chrome 进程，
+        // 标题指向的 BitBrowser 窗口会被整池排除，最终误切到普通 Chrome。
+        var browserPool = appHint is not null && BrowserTabMatcher.IsChromiumAppHint(appHint);
+
         DesktopWindow best = default;
         var bestScore = 0;
         var matchedCount = 0;
@@ -409,10 +431,10 @@ public sealed class AppWindowActivator : ITargetActivator
             }
 
             string? processName = window.ProcessName;
-            var processMatched = processTarget is null
-                ? true
-                : ProcessMatches(processName, processTarget);
-            if (processTarget is not null && !processMatched)
+            var processMatched = browserPool
+                ? WorkspaceWindowActivator.IsBrowserProcess(processName)
+                : processTarget is null || ProcessMatches(processName, processTarget);
+            if (!processMatched)
             {
                 continue;
             }

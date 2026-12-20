@@ -914,4 +914,46 @@ public class EmitCommandHandlerTests
         EmitCommandHandler.TryReadMainWindow(Environment.ProcessId);
         Assert.Equal(IntPtr.Zero, EmitCommandHandler.TryReadMainWindow(-1));
     }
+
+    [Fact]
+    public void ClaudeRunning_GenericPowerShellWindowTitle_IsDropped()
+    {
+        // 复现实机故障：无 prompt / workspace / tool_name，仅抓到短命 Windows PowerShell 窗口。
+        var windows = new[]
+        {
+            new DesktopWindow(new IntPtr(9001), "Windows PowerShell", "powershell", 1234)
+        };
+
+        var payload = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--route", "terminal", "--kind", "running"],
+            null,
+            terminal: null,
+            ancestorHwnd: new IntPtr(9001),
+            readWindowTitle: _ => "Windows PowerShell",
+            listWindows: () => windows,
+            ancestorProcessNames: ["AgentCue.App.exe", "powershell.exe"]);
+
+        Assert.Null(payload);
+    }
+
+    [Fact]
+    public void ClaudeCrossRead_CursorEnvironment_WhenAncestorChainBroken_IsDropped()
+    {
+        var dropped = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--route", "terminal", "--kind", "running", "--workspace", @"E:\work\026-AgentCue"],
+            """{ "prompt": "edit file" }""",
+            terminal: null,
+            ancestorProcessNames: ["AgentCue.App.exe", "powershell.exe"],
+            readEnvironmentVariable: key => key == "CURSOR_TRACE_ID" ? "trace-1" : null);
+
+        var keptRealClaude = EmitCommandHandler.BuildPayload(
+            ["--emit", "--source", "claude", "--route", "terminal", "--kind", "running", "--workspace", @"E:\work\026-AgentCue"],
+            """{ "prompt": "edit file" }""",
+            terminal: null,
+            ancestorProcessNames: ["AgentCue.App.exe", "claude.exe", "powershell.exe"],
+            readEnvironmentVariable: key => key == "CURSOR_TRACE_ID" ? "trace-1" : null);
+
+        Assert.Null(dropped);
+        Assert.NotNull(keptRealClaude);
+    }
 }

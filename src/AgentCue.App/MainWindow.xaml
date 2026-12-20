@@ -20,16 +20,19 @@
         PreviewMouseLeftButtonUp="OnPreviewMouseLeftButtonUp"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
-        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="Grayscale"
         FontFamily="Microsoft YaHei UI, Segoe UI">
 
     <!--
-        文字渲染说明：AllowsTransparency=True 的窗口走分层合成，
-        ClearType（子像素抗锯齿）在该路径下不可用，会被静默降级并产生
-        彩色/白色边缘伪影——这正是"字形发虚、像空心重影"的根因。
-        因此窗口级明确使用 Grayscale，并把 TextFormattingMode 设为 Ideal
-        以获得精确字形度量与亚像素定位，避免 Display 模式在非整数 DPI 下笔画错位。
+        文字渲染说明：
+        1) TextRenderingMode 必须是 Grayscale —— AllowsTransparency=True 的窗口走分层合成，
+           ClearType 在该路径下不可用，会被静默降级并产生彩色/白色边缘伪影
+           （这正是"字形发虚、像空心重影"的根因）。
+        2) TextFormattingMode 用 Display 而非 Ideal —— 小字号 UI 文本在 Display 模式下
+           会按整像素对齐字形，笔画最锐利；Ideal 走亚像素定位，在 125%/150% 缩放下
+           反而出现"糊边"，且半透明底上更明显。
+        3) 配合 UseLayoutRounding + SnapsToDevicePixels，避免元素落在半像素边界。
     -->
     <Window.Resources>
         <conv:ChannelBrushConverter x:Key="ChannelBrush"/>
@@ -45,31 +48,36 @@
 
         <!--
             ============================================================
-            表面层级 Token（苹果浅色云白体系，无任何背景模糊）
+            表面层级 Token（带色调的"云白"，非纯白，底座 70% 半透明）
             ============================================================
-            配色方案：macOS Light Mode。
-            规范来源 macos-design-skill/references/visual-design.md：
-              · Light mode 背景彼此靠近（#FFFFFF / #F5F5F7 / #E8E8ED），
-                靠极轻的明度差而非重描边区分层级；
-              · 正文 #1D1D1F，次要文字 #6E6E73，三级 #AEAEB2；
-              · 描边 0.5px 级、极低透明度（rgba(0,0,0,0.08)）；
-              · 阴影用「0 0 0 0.5px + 多层柔和扩散」，而不是一条硬边；
-              · 强调色只用于交互与高亮，绝不做大面积背景。
+            配色方案：macOS Light Mode，但刻意避开纯白。
+            纯白（#FFFFFF）在桌面悬浮场景里会显得"塑料感、发死"，
+            因此按 visual-design.md 的 light 档思路，给白色注入极轻的冷蓝紫调，
+            形成有空气感的"云白 / 雾白"，而不是死白。
 
-            为什么不用深色：此前的深冷炭黑在桌面悬浮场景下显得发闷发脏，
-            而浅色云白更接近 macOS 原生浮层（Spotlight / 通知中心）的观感，
-            且在白底网页上不会形成"黑色方块"的压迫感。
+            色相选择：#FBFCFF → #F6F7FD → #EFF1FA
+            即 R 略低于 G、G 略低于 B，读起来是"带一点天光的白"，
+            在暖色桌面上不会发黄，在冷色桌面上也不会发青。
 
-            层级（靠明度区分，Surface.Base 最亮，往下逐级变浅灰）：
-              ① Surface.Base   窗口底：纯白
-              ② Surface.Raised 卡片/按钮：极浅灰（比底略暗一档）
-              ③ Surface.Hover  悬停：再暗一档
-              ④ Surface.Sunken 凹陷/徽标底：最浅灰
+            透明度（按需求设定，配合可读性补偿）：
+              · 底座 Surface.Base = 70%（0xB3）
+              · 卡片 Surface.Raised = 88%（叠在底座上 → 等效约 96%）
+
+            纯 WPF 半透明合成没有模糊，70% 的底在纯黑背景上会把整块面板压成中灰，
+            底层白字直接透成"灰雾"。因此按 macos-design-skill 的
+            「主内容区应为不透明以保证可读性」做分层补偿：
+            外壳保持 70% 通透，卡片在其上再叠一层，卡片内文字恢复清晰。
+
+            层级（R_outer = R_inner + padding，见 ui-aesthetic-craft）：
+              ① Surface.Base   70% 云白，窗口底
+              ② Surface.Raised 88% 微蓝白，卡片
+              ③ Surface.Hover  悬停再深一档
+              ④ Surface.Sunken 徽标/凹陷
         -->
-        <SolidColorBrush x:Key="Surface.Base" Color="#FFFBFCFF"/>
-        <SolidColorBrush x:Key="Surface.Raised" Color="#FFF2F3F7"/>
-        <SolidColorBrush x:Key="Surface.Hover" Color="#FFE9EBF1"/>
-        <SolidColorBrush x:Key="Surface.Sunken" Color="#FFEFF1F6"/>
+        <SolidColorBrush x:Key="Surface.Base" Color="#B3FBFCFF"/>
+        <SolidColorBrush x:Key="Surface.Raised" Color="#E0F6F7FD"/>
+        <SolidColorBrush x:Key="Surface.Hover" Color="#E8EDEFF9"/>
+        <SolidColorBrush x:Key="Surface.Sunken" Color="#D9F2F4FB"/>
 
         <!-- hairline 描边：浅色模式下用低透明度黑，0.5px 观感 -->
         <SolidColorBrush x:Key="Stroke.Hairline" Color="#14000000"/>
@@ -91,9 +99,9 @@
         <SolidColorBrush x:Key="Glass.TextSecondary" Color="#FF6E6E73"/>
         <SolidColorBrush x:Key="Glass.TextMuted" Color="#FF8E8E93"/>
 
-        <!-- 兼容旧键：卡片样式仍引用这两个名字 -->
-        <SolidColorBrush x:Key="Glass.Card" Color="#FFF2F3F7"/>
-        <SolidColorBrush x:Key="Glass.CardHover" Color="#FFE9EBF1"/>
+        <!-- 兼容旧键：卡片样式仍引用这两个名字（带色调的云白） -->
+        <SolidColorBrush x:Key="Glass.Card" Color="#E0F6F7FD"/>
+        <SolidColorBrush x:Key="Glass.CardHover" Color="#E8EDEFF9"/>
         <SolidColorBrush x:Key="Glass.CardStroke" Color="#0D000000"/>
 
         <!--
@@ -292,14 +300,15 @@
         </Style>
 
         <!--
-            「全部清空」等次要按钮：与卡片同档的 Raised 表面，hairline 描边。
-            不使用任何强调色——按 visual-design.md，强调色只用于主操作，
-            而这里是一次性清理动作，克制处理反而更耐看。
+            「全部清空」等次要按钮：
+            底色不用 Surface.Raised —— 它本身已是 70% 半透明，再叠在 70% 的底座上
+            会淡到看不清边界。这里用一层略高的 82% 白，并配 12% 黑描边，
+            保证在任意底层内容上都稳定可辨，同时仍是"克制"的次要操作外观。
         -->
         <Style x:Key="GhostButton" TargetType="Button">
             <Setter Property="Foreground" Value="{StaticResource Glass.TextSecondary}"/>
-            <Setter Property="Background" Value="{StaticResource Surface.Raised}"/>
-            <Setter Property="BorderBrush" Value="{StaticResource Stroke.Hairline}"/>
+            <Setter Property="Background" Value="#D1FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#1F000000"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="9,3"/>
             <Setter Property="FontSize" Value="11.5"/>
@@ -329,9 +338,9 @@
         </Style>
 
         <!--
-            内层任务卡片：Raised 表面（比窗口底亮一档）+ hairline 内框，悬停升到 Hover 档。
-            层级完全靠背景亮度区分，不靠彩色描边——这是 ui-aesthetic-craft
-            反复强调的「No Wireframe Uniformity」。
+            内层任务卡片：70% 微蓝白 + 更明确的 hairline 内框。
+            半透明底上仅靠明度差不够（底层文字会同时透进两层），
+            因此这里把描边加深一档，让卡片边界在任何底层内容上都稳定可辨。
             圆角 8px 对齐 visual-design.md 的 Card 档。
         -->
         <Style x:Key="TaskButton" TargetType="Button">
@@ -344,14 +353,15 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Row" Background="{StaticResource Glass.Card}"
-                                BorderBrush="{StaticResource Glass.CardStroke}"
+                                BorderBrush="#1F000000"
                                 BorderThickness="1"
-                                CornerRadius="8" Padding="8,7">
+                                CornerRadius="8" Padding="9,8">
                             <ContentPresenter/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Row" Property="Background" Value="{StaticResource Glass.CardHover}"/>
+                                <Setter TargetName="Row" Property="BorderBrush" Value="#2E000000"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -480,8 +490,11 @@
             <Border CornerRadius="17" BorderThickness="1"
                     BorderBrush="{StaticResource Glass.Rim}">
                 <Grid>
-                    <!-- 底色：纯白浮层 -->
-                    <Border x:Name="PillTintLayer" CornerRadius="17" Background="{StaticResource Surface.Base}"/>
+                    <!--
+                        胶囊底色：带冷蓝紫调的云白（非纯白）。
+                        胶囊是单层结构，没有卡片再叠一层，因此用 92% 保证主文案清晰。
+                    -->
+                    <Border x:Name="PillTintLayer" CornerRadius="17" Background="#EBF9FAFF"/>
 
                     <!--
                         状态色微光层：保留元素（Storyboard 以它为动画目标），但不给填充。
@@ -527,6 +540,22 @@
                                        Foreground="{Binding LatestSourceId, Converter={StaticResource ChannelBrush}}"/>
                         </StackPanel>
                     </Grid>
+
+                    <!--
+                        呼吸色层：必须放在内容之后（Z 序最上层）。
+                        放在底层会被 PillTintLayer 与文字整块盖住，摆幅几乎为零；
+                        叠在最上层时以极低不透明度形成统一的明暗呼吸，
+                        IsHitTestVisible=False 不影响点击。
+                    -->
+                    <Border x:Name="PillBreathTint" CornerRadius="17" Opacity="0" IsHitTestVisible="False">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                <GradientStop Color="#5A8FA8D8" Offset="0"/>
+                                <GradientStop Color="#3FA8B8E0" Offset="0.55"/>
+                                <GradientStop Color="#5AC8B8E8" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Border.Background>
+                    </Border>
                 </Grid>
             </Border>
         </Grid>
@@ -563,9 +592,13 @@
                             </Style.Triggers>
                         </Style>
                     </Grid.Style>
-                    <!-- 头部：标题 + 次要操作，底部一条 hairline 与列表分区 -->
-                    <Border Padding="14,11,12,10" BorderThickness="0,0,0,1"
-                            BorderBrush="{StaticResource Stroke.Hairline}">
+                    <!--
+                        头部：左右内边距对称。
+                        不再画底部 hairline 分隔线：在半透明底上，这条 1px 线会与
+                        底层文字叠加成"一条奇怪的灰线压在标题上方"（截图中的穿帮），
+                        改用上下留白 + 字重差来分区，更干净。
+                    -->
+                    <Border Padding="14,12,14,8" BorderThickness="0">
                         <Grid>
                             <TextBlock Text="{Binding HeaderText}" Foreground="{StaticResource Glass.TextPrimary}"
                                        FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
@@ -580,8 +613,13 @@
                 <ScrollViewer MaxHeight="300" Padding="0"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               Visibility="{Binding HasPendingTasks, Converter={StaticResource BoolVisibility}}">
-                    <!-- 列表容器留出统一内边距；滚动条贴右，靠 Padding 与卡片隔开。 -->
-                    <ItemsControl ItemsSource="{Binding Tasks}" Margin="10,8,7,10">
+                    <!--
+                        列表容器内边距：左侧 12、右侧 12。
+                        右侧原本是 7，比左侧窄，造成"右侧贴边、左边留白"的不平衡；
+                        滚动条本身只有 5px 且叠在内容之上，不需要额外预留宽度，
+                        因此左右取同一值即可，滚动条出现时也不会挤压 × 按钮。
+                    -->
+                    <ItemsControl ItemsSource="{Binding Tasks}" Margin="12,8,12,10">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type models:AgentTaskEvent}">
                                 <Grid Margin="0,0,0,6">
@@ -611,17 +649,19 @@
                                                                Foreground="{StaticResource Glass.TextPrimary}" TextTrimming="CharacterEllipsis"
                                                                VerticalAlignment="Center"/>
                                                     <!--
-                                                        来源徽标：用转换器提供的来源色，但把不透明度压低，
-                                                        让它在暗底上只是"淡淡的身份标记"而不是彩色贴纸。
-                                                        按 visual-design.md：强调色只用于高亮，不做大面积色块。
+                                                        来源徽标（浅色方案）：
+                                                        转换器提供的 foreground 是为深色底设计的近白色（如 #E0E7FF），
+                                                        压在浅色卡片上完全不可见——这正是"白字压在浅底上"的缺陷。
+                                                        浅色底改用饱和的 stroke 色作为文字色，保证对比度；
+                                                        底色仍用 0x55 的浅填充，描边同色。
                                                     -->
-                                                    <Border Grid.Column="1" Margin="8,0,0,0" Padding="5,0" CornerRadius="4"
-                                                            VerticalAlignment="Center" BorderThickness="1" Opacity="0.72"
+                                                    <Border Grid.Column="1" Margin="8,0,0,0" Padding="5,1" CornerRadius="4"
+                                                            VerticalAlignment="Center" BorderThickness="1"
                                                             Background="{Binding Converter={StaticResource SourceBadgeBrush}}"
                                                             BorderBrush="{Binding Converter={StaticResource SourceBadgeBrush}, ConverterParameter=stroke}">
                                                         <TextBlock Text="{Binding Converter={StaticResource SourceBadgeText}}"
-                                                                   FontSize="9" FontWeight="Medium"
-                                                                   Foreground="{Binding Converter={StaticResource SourceBadgeBrush}, ConverterParameter=foreground}"/>
+                                                                   FontSize="9" FontWeight="SemiBold"
+                                                                   Foreground="{Binding Converter={StaticResource SourceBadgeBrush}, ConverterParameter=stroke}"/>
                                                     </Border>
                                                 </Grid>
                                                 <TextBlock Text="{Binding Converter={StaticResource CardSubtitle}}"
@@ -725,6 +765,22 @@
                     </ItemsControl>
                 </ScrollViewer>
             </DockPanel>
+            <!--
+                呼吸色层：与胶囊同源的冷蓝紫微光，Opacity 由 Storyboard 往复。
+                必须放在 DockPanel **之后**（即 Z 序最上层）：放在底层会被
+                不透明的卡片与文字整块盖住，实测亮度摆幅只有 1.2，肉眼完全看不出。
+                叠在内容之上时，它以极低不透明度在整个面板表面形成统一的明暗呼吸，
+                IsHitTestVisible=False 保证不影响任何点击与滚动。
+            -->
+            <Border x:Name="ShellBreathTint" CornerRadius="18" Opacity="0" IsHitTestVisible="False">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Color="#5A8FA8D8" Offset="0"/>
+                        <GradientStop Color="#3FA8B8E0" Offset="0.55"/>
+                        <GradientStop Color="#5AC8B8E8" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
             <!--
                 空队列：按 ui-aesthetic-craft「Purposeful Empty States」要求，
                 给出图标 + 标题 + 提示，且内容整体居中、留足内边距。

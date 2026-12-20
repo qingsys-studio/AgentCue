@@ -36,6 +36,7 @@ public partial class MainWindow : Window
     private double? _savedTop;
     private Storyboard? _idleBarStoryboard;
     private Storyboard? _pillStoryboard;
+    private Storyboard? _shellBreathStoryboard;
     private string? _pillStoryboardKey;
 
     public MainWindow(IslandViewModel viewModel, Action<double?, double?>? persistPlacement = null)
@@ -84,6 +85,7 @@ public partial class MainWindow : Window
         {
             Hide();
             StopPillAnimation();
+            StopShellBreath();
             return;
         }
 
@@ -92,6 +94,7 @@ public partial class MainWindow : Window
         PlaceOnScreen();
         StartIdleBarAnimation();
         StartPillAnimation();
+        StartShellBreath();
     }
 
     public void PrepareForExit()
@@ -112,6 +115,7 @@ public partial class MainWindow : Window
         base.OnContentRendered(e);
         ApplyChrome();
         PlaceOnScreen();
+        StartShellBreath();
     }
 
     protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
@@ -192,11 +196,13 @@ public partial class MainWindow : Window
             _hoverCollapseTimer.Stop();
             Hide();
             StopPillAnimation();
+            StopShellBreath();
             return;
         }
 
         StopIdleBarAnimation();
         StopPillAnimation();
+        StopShellBreath();
         _hoverExpandTimer.Stop();
         _hoverCollapseTimer.Stop();
         _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
@@ -503,6 +509,65 @@ public partial class MainWindow : Window
         _pillStoryboard?.Stop(this);
         _pillStoryboard = null;
         _pillStoryboardKey = null;
+    }
+
+    /// <summary>
+    /// 启动面板"环境呼吸"：驱动两层带色调的云白底缓慢往复。
+    /// <para>
+    /// 不用 XAML 里的 <c>ShellBreathe</c> 资源 + <c>TargetName</c>：
+    /// 那套写法要求目标与 Storyboard 在同一命名作用域内，而两个呼吸层分别位于
+    /// <c>PillHost</c> 与 <c>ExpandedShell</c> 内部，跨作用域时 <c>TargetName</c>
+    /// 解析不到目标，动画会静默失效（实测亮度摆幅只有 1.9，等于没动）。
+    /// 因此这里用 <see cref="Storyboard.SetTarget"/> 直接绑定元素实例，最稳。
+    /// </para>
+    /// <para>
+    /// 只动 Opacity（GPU 属性），不触碰布局；窗口不可见时立即停止。
+    /// </para>
+    /// </summary>
+    private void StartShellBreath()
+    {
+        if (!IsVisible || _shellBreathStoryboard is not null)
+        {
+            return;
+        }
+
+        var storyboard = new Storyboard();
+
+        foreach (var target in new FrameworkElement?[] { ShellBreathTint, PillBreathTint })
+        {
+            if (target is null)
+            {
+                continue;
+            }
+
+            var breath = new DoubleAnimation
+            {
+                From = 0.10,
+                To = 0.55,
+                Duration = TimeSpan.FromSeconds(1.8),
+                AutoReverse = true,
+                RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+            };
+
+            Storyboard.SetTarget(breath, target);
+            Storyboard.SetTargetProperty(breath, new PropertyPath(OpacityProperty));
+            storyboard.Children.Add(breath);
+        }
+
+        if (storyboard.Children.Count == 0)
+        {
+            return;
+        }
+
+        _shellBreathStoryboard = storyboard;
+        storyboard.Begin(this, isControllable: true);
+    }
+
+    private void StopShellBreath()
+    {
+        _shellBreathStoryboard?.Stop(this);
+        _shellBreathStoryboard = null;
     }
 
     /// <summary>

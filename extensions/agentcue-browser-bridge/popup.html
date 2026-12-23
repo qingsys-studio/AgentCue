@@ -141,6 +141,19 @@
       color: var(--fg);
       font-weight: 600;
     }
+
+    .footer {
+      margin: 10px 0 0;
+      text-align: right;
+    }
+
+    .footer a {
+      font-size: 11px;
+      color: var(--fg-muted);
+      text-decoration: none;
+    }
+
+    .footer a:hover { color: var(--accent); }
   </style>
 </head>
 <body>
@@ -161,6 +174,10 @@
   <p class="hint" id="hint"></p>
 
   <div class="capture" id="capture">最近捕获：暂无页面捕获</div>
+
+  <p class="footer">
+    <a id="feedbackLink" href="https://feedback.qingsys.com/?product=agentcue&amp;platform=browser-ext" target="_blank" rel="noopener noreferrer">问题反馈</a>
+  </p>
 
   <script src="popup.js"></script>
 </body>

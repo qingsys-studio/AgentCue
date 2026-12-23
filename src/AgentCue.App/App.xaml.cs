@@ -231,7 +231,7 @@ public partial class App : Application
                 _environmentCheck,
                 localization,
                 showOnboarding: ShowOnboarding,
-                openFeedback: ShowFeedback);
+                openFeedback: OpenUnifiedFeedback);
             _tray.SetTrialStatus(trialState.Status, trialState.DaysRemaining);
             if (trialExpired)
             {
@@ -484,6 +484,11 @@ public partial class App : Application
         _tray = null;
         _window?.Close();
         Shutdown();
+    }
+
+    private void OpenUnifiedFeedback()
+    {
+        UnifiedFeedbackPortal.TryOpen(LocalizationService.Current);
     }
 
     private void ShowFeedback()

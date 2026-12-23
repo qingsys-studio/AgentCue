@@ -66,6 +66,7 @@ public partial class SetupGuideWindow : Window
         RecheckButton.Content = viewModel.RecheckText;
         OpenSettingsButton.Content = viewModel.OpenWindowsSettingsText;
         FooterText.Text = viewModel.FooterText;
+        FeedbackLink.Text = viewModel.FeedbackText;
         CapabilityHeadingText.Text = _l10n.Get("Setup.CapabilityHeading");
         CapabilityNoticeText.Text = _l10n.Get("Onboarding.CapabilityNotice");
     }
@@ -102,6 +103,11 @@ public partial class SetupGuideWindow : Window
     private void OnOpenWindowsSettingsClick(object sender, RoutedEventArgs e)
     {
         OpenWindowsNotificationSettings();
+    }
+
+    private void OnFeedbackClick(object sender, MouseButtonEventArgs e)
+    {
+        UnifiedFeedbackPortal.TryOpen(_l10n);
     }
 
     /// <summary>

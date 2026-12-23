@@ -176,9 +176,13 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
-                    <TextBlock x:Name="FooterText" Foreground="#FF7D879A" FontSize="10.5" TextWrapping="Wrap"
-                               Margin="2,0,2,6"
-                               Text="本页仅在本地读取系统与浏览器配置，不会修改任何设置。"/>
+                    <DockPanel Margin="2,0,2,6" LastChildFill="True">
+                        <TextBlock x:Name="FeedbackLink" DockPanel.Dock="Right" VerticalAlignment="Top"
+                                   Foreground="#FF8FE7FF" FontSize="10.5" Cursor="Hand" Margin="10,0,0,0"
+                                   MouseLeftButtonUp="OnFeedbackClick"/>
+                        <TextBlock x:Name="FooterText" Foreground="#FF7D879A" FontSize="10.5" TextWrapping="Wrap"
+                                   Text="本页仅在本地读取系统与浏览器配置，不会修改任何设置。"/>
+                    </DockPanel>
                 </StackPanel>
             </ScrollViewer>
         </DockPanel>

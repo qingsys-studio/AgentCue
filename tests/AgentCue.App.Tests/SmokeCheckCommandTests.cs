@@ -75,8 +75,10 @@ public class SmokeCheckCommandTests
             Assert.DoesNotMatch(new Regex(@"[\u4e00-\u9fff]"), english.Get(key));
         }
 
-        Assert.Equal("意见反馈", chinese.Get("Tray.Feedback"));
-        Assert.Equal("Send Feedback", english.Get("Tray.Feedback"));
+        Assert.Equal("问题反馈", chinese.Get("Tray.Feedback"));
+        Assert.Equal("Feedback", english.Get("Tray.Feedback"));
+        Assert.Equal("问题反馈", chinese.Get("Setup.Feedback"));
+        Assert.Equal("Feedback", english.Get("Setup.Feedback"));
         Assert.Equal("试用已到期", chinese.Get("Tray.TrialExpired"));
         Assert.Equal("Trial Expired", english.Get("Tray.TrialExpired"));
     }

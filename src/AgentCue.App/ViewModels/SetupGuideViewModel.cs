@@ -145,6 +145,8 @@ public sealed class SetupGuideViewModel
 
     public string FooterText => _l10n.Get("Setup.Footer");
 
+    public string FeedbackText => _l10n.Get("Setup.Feedback");
+
     private SetupItemViewModel Item(string title, string detail, SetupStatus status)
     {
         var label = _l10n.Get(status == SetupStatus.Ready ? "Setup.StatusReady" : "Setup.StatusPending");

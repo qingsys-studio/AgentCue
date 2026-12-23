@@ -18,6 +18,7 @@
   var testBtn = document.getElementById('testBtn');
   var hint = document.getElementById('hint');
   var capture = document.getElementById('capture');
+  var feedbackLink = document.getElementById('feedbackLink');
 
   /**
    * 渲染「最近捕获」诊断行。
@@ -176,6 +177,49 @@
     });
   });
 
+  function resolveFeedbackLang() {
+    var raw = '';
+    try {
+      raw = (chrome.i18n && chrome.i18n.getUILanguage && chrome.i18n.getUILanguage())
+        || navigator.language
+        || '';
+    } catch (e) {
+      raw = navigator.language || '';
+    }
+    return String(raw).toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+  }
+
+  function buildFeedbackUrl() {
+    var version = '0.0.0';
+    try {
+      version = chrome.runtime.getManifest().version || version;
+    } catch (e) {
+      // 极端环境下仍给出可打开的反馈页。
+    }
+
+    var lang = resolveFeedbackLang();
+    return 'https://feedback.qingsys.com/?product=agentcue'
+      + '&version=' + encodeURIComponent(version)
+      + '&platform=browser-ext'
+      + '&lang=' + encodeURIComponent(lang);
+  }
+
+  function bindFeedbackLink() {
+    if (!feedbackLink) {
+      return;
+    }
+
+    var lang = resolveFeedbackLang();
+    var url = buildFeedbackUrl();
+    feedbackLink.textContent = lang === 'zh' ? '问题反馈' : 'Feedback';
+    feedbackLink.href = url;
+    feedbackLink.addEventListener('click', function (event) {
+      event.preventDefault();
+      chrome.tabs.create({ url: url });
+    });
+  }
+
+  bindFeedbackLink();
   refreshStatus();
   renderCapture();
 

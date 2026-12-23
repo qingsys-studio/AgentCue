@@ -38,7 +38,10 @@ public static class SmokeCheckCommand
         "Feedback.Submit",
         "Crash.Copy",
         "Trial.ExpiredTitle",
-        "Onboarding.WelcomeTitle"
+        "Onboarding.WelcomeTitle",
+        "ExtGuide.WindowTitle",
+        "ExtGuide.Step3",
+        "Tray.BrowserExtensionGuide"
     ];
 
     public static bool IsInvocation(IReadOnlyList<string> args)
@@ -584,7 +587,11 @@ public static class SmokeCheckCommand
                      "onboardingwindow.baml",
                      "feedbackwindow.baml",
                      "crashreportwindow.baml",
-                     "trialexpiredwindow.baml"
+                     "trialexpiredwindow.baml",
+                     // 放在 Views 子目录下的窗口，BAML 键带 views/ 前缀。
+                     // setupguidewindow 一直在这个子目录里，此前没被纳入门禁，一并补上。
+                     "views/setupguidewindow.baml",
+                     "views/browserextensionguidewindow.baml"
                  })
         {
             if (!blobs.TryGetValue(name, out var bytes) || bytes.Length == 0)

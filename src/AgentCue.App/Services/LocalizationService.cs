@@ -71,6 +71,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Tray.ToggleIsland"] = "显示 / 隐藏灵动岛",
             ["Tray.ResetIslandPosition"] = "重置灵动岛位置",
             ["Tray.EnvironmentCheck"] = "环境与权限自检",
+            ["Tray.BrowserExtensionGuide"] = "浏览器扩展安装引导",
             ["Tray.ClearAll"] = "清空所有待办",
             ["Tray.AutoStart"] = "开机自启动",
             ["Tray.SendTest"] = "发送测试提醒",
@@ -188,7 +189,34 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Onboarding.Next"] = "下一步",
             ["Onboarding.Back"] = "上一步",
             ["Onboarding.DemoTitle"] = "演示提醒 #{0}",
-            ["Onboarding.DemoSubtitle"] = "来自新手引导的本地卡片"
+            ["Onboarding.DemoSubtitle"] = "来自新手引导的本地卡片",
+
+            // ---- 浏览器扩展安装引导 ----
+            ["ExtGuide.WindowTitle"] = "AgentCue · 浏览器扩展安装引导",
+            ["ExtGuide.Headline"] = "安装浏览器扩展，接管网页端 AI",
+            ["ExtGuide.Privacy"] = "支持 Chrome、Edge 与比特浏览器多开。100% 纯本地通信，不上传任何网页内容。",
+            ["ExtGuide.Capability"] = "扩展用于捕获 Gemini / ChatGPT 等网页端 AI 的生成状态与站内通知。受网页端机制限制，这类来源只能上报「已完成」与「等待确认」，不提供「运行中」状态。",
+            ["ExtGuide.PathHeading"] = "扩展文件夹",
+            ["ExtGuide.PathHint"] = "这个目录由 AgentCue 在启动时自动展开并保持最新，你不需要手动解压或更新。",
+            ["ExtGuide.CopyPath"] = "复制扩展路径",
+            ["ExtGuide.OpenFolder"] = "打开扩展文件夹",
+            ["ExtGuide.PathCopied"] = "已复制扩展路径。",
+            ["ExtGuide.FolderOpened"] = "已打开扩展文件夹。",
+            ["ExtGuide.OpenFolderFailed"] = "无法打开扩展文件夹，请按上面的路径手动打开。",
+            ["ExtGuide.StepsHeading"] = "三步装好",
+            ["ExtGuide.Step1"] = "打开浏览器扩展管理页，开启右上角「开发者模式」。",
+            ["ExtGuide.Step2"] = "点击「加载已解压的扩展程序」，选择上面这个扩展文件夹。",
+            ["ExtGuide.Step3"] = "把「AgentCue Browser Bridge」固定到工具栏，确认显示「已连接 127.0.0.1:18923」，再点「发送测试卡片」验证。比特浏览器多开时，可在扩展里填写「环境备注」区分窗口。",
+            ["ExtGuide.CopyChrome"] = "复制 chrome://extensions",
+            ["ExtGuide.CopyEdge"] = "复制 edge://extensions",
+            ["ExtGuide.UriCopied"] = "已复制 {0}，粘贴到浏览器地址栏打开。",
+            ["ExtGuide.DontAskAgain"] = "下次不再自动弹出",
+            ["ExtGuide.Done"] = "知道了",
+            ["ExtGuide.StatusConnected"] = "已检测到扩展连接，安装完成。",
+            ["ExtGuide.StatusNotConnected"] = "尚未检测到扩展连接。装好后这里会变成绿色。",
+            ["ExtGuide.StatusUnknown"] = "采集服务未运行，暂时无法检测扩展连接状态。",
+            ["ExtGuide.Footer"] = "本页只读取本地路径与连接状态，不会修改任何浏览器设置。",
+            ["Balloon.ExtGuide"] = "浏览器扩展还没装？点这里一分钟装好"
         };
 
     /// <summary>en-US 字典。键集合与 <see cref="ZhCnCatalog"/> 完全对称。</summary>
@@ -230,6 +258,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Tray.ToggleIsland"] = "Show / Hide Island",
             ["Tray.ResetIslandPosition"] = "Reset Island Position",
             ["Tray.EnvironmentCheck"] = "Environment & permissions check",
+            ["Tray.BrowserExtensionGuide"] = "Browser extension setup",
             ["Tray.ClearAll"] = "Clear all tasks",
             ["Tray.AutoStart"] = "Start with Windows",
             ["Tray.SendTest"] = "Send test notification",
@@ -347,7 +376,34 @@ public sealed class LocalizationService : INotifyPropertyChanged
             ["Onboarding.Next"] = "Next",
             ["Onboarding.Back"] = "Back",
             ["Onboarding.DemoTitle"] = "Demo notification #{0}",
-            ["Onboarding.DemoSubtitle"] = "Local card from Quick Start"
+            ["Onboarding.DemoSubtitle"] = "Local card from Quick Start",
+
+            // ---- Browser extension guide ----
+            ["ExtGuide.WindowTitle"] = "AgentCue · Browser extension setup",
+            ["ExtGuide.Headline"] = "Install the extension to cover web AI",
+            ["ExtGuide.Privacy"] = "Works with Chrome, Edge, and multi-profile BitBrowser. Everything stays on 127.0.0.1 — no page content ever leaves your machine.",
+            ["ExtGuide.Capability"] = "The extension captures generation state and in-page notifications from Gemini, ChatGPT, and similar web AI. Because of how those pages work, this source reports only Completed and Action Required — never Running.",
+            ["ExtGuide.PathHeading"] = "Extension folder",
+            ["ExtGuide.PathHint"] = "AgentCue unpacks this folder on startup and keeps it current, so you never unzip or update it by hand.",
+            ["ExtGuide.CopyPath"] = "Copy extension path",
+            ["ExtGuide.OpenFolder"] = "Open extension folder",
+            ["ExtGuide.PathCopied"] = "Extension path copied.",
+            ["ExtGuide.FolderOpened"] = "Extension folder opened.",
+            ["ExtGuide.OpenFolderFailed"] = "Could not open the folder. Please open the path above manually.",
+            ["ExtGuide.StepsHeading"] = "Three steps",
+            ["ExtGuide.Step1"] = "Open the browser extension manager and turn on Developer mode in the top-right corner.",
+            ["ExtGuide.Step2"] = "Click Load unpacked and select the extension folder shown above.",
+            ["ExtGuide.Step3"] = "Pin AgentCue Browser Bridge to the toolbar, confirm it reads Connected to 127.0.0.1:18923, then click Send test card. With multi-profile BitBrowser, fill in the Environment label inside the extension to tell windows apart.",
+            ["ExtGuide.CopyChrome"] = "Copy chrome://extensions",
+            ["ExtGuide.CopyEdge"] = "Copy edge://extensions",
+            ["ExtGuide.UriCopied"] = "Copied {0}. Paste it into the browser address bar.",
+            ["ExtGuide.DontAskAgain"] = "Don't show this automatically again",
+            ["ExtGuide.Done"] = "Got it",
+            ["ExtGuide.StatusConnected"] = "Extension connected. Setup is complete.",
+            ["ExtGuide.StatusNotConnected"] = "No extension connection detected yet. This turns green once it is installed.",
+            ["ExtGuide.StatusUnknown"] = "The collector service is not running, so the connection cannot be checked.",
+            ["ExtGuide.Footer"] = "This page only reads a local path and the connection state. It never changes any browser setting.",
+            ["Balloon.ExtGuide"] = "Browser extension not installed yet? Click to finish in a minute"
         };
 
     private readonly Func<string> _regionHint;

@@ -23,6 +23,7 @@ internal sealed class TrayIconService : IDisposable
     private readonly LocalizationService _l10n;
     private readonly Action? _showOnboarding;
     private readonly Action? _openFeedback;
+    private readonly Action? _openExtensionGuide;
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _menu;
     private readonly ToolStripMenuItem _autoStartItem;
@@ -49,7 +50,8 @@ internal sealed class TrayIconService : IDisposable
         LocalizationService? localization = null,
         Dispatcher? dispatcher = null,
         Action? showOnboarding = null,
-        Action? openFeedback = null)
+        Action? openFeedback = null,
+        Action? openExtensionGuide = null)
     {
         ArgumentNullException.ThrowIfNull(viewModel);
         ArgumentNullException.ThrowIfNull(window);
@@ -62,6 +64,7 @@ internal sealed class TrayIconService : IDisposable
         _l10n = localization ?? LocalizationService.Current;
         _showOnboarding = showOnboarding;
         _openFeedback = openFeedback;
+        _openExtensionGuide = openExtensionGuide;
         // UI 线程调度器：菜单文本更新必须回到它上面执行（WinForms 控件非线程安全）。
         _dispatcher = dispatcher ?? window.Dispatcher;
         _autoStart = new AutoStartService();
@@ -142,6 +145,7 @@ internal sealed class TrayIconService : IDisposable
         }));
         menu.Items.Add(CreateMenuItem(MenuKeys.ResetIslandPosition, (_, _) => _window.ResetIslandPosition()));
         menu.Items.Add(CreateMenuItem(MenuKeys.EnvironmentCheck, (_, _) => OpenSetupGuide()));
+        menu.Items.Add(CreateMenuItem(MenuKeys.BrowserExtensionGuide, (_, _) => _openExtensionGuide?.Invoke()));
         menu.Items.Add(CreateMenuItem(MenuKeys.QuickStart, (_, _) =>
         {
             if (IsTrialExpired())
@@ -266,6 +270,7 @@ internal sealed class TrayIconService : IDisposable
             MenuKeys.ToggleIsland => _l10n.Get("Tray.ToggleIsland"),
             MenuKeys.ResetIslandPosition => _l10n.Get("Tray.ResetIslandPosition"),
             MenuKeys.EnvironmentCheck => _l10n.Get("Tray.EnvironmentCheck"),
+            MenuKeys.BrowserExtensionGuide => _l10n.Get("Tray.BrowserExtensionGuide"),
             MenuKeys.QuickStart => _l10n.Get("Tray.QuickStart"),
             MenuKeys.ClearAll => _l10n.Get("Tray.ClearAll"),
             MenuKeys.SendTest => _l10n.Get("Tray.SendTest"),
@@ -289,6 +294,7 @@ internal sealed class TrayIconService : IDisposable
         public const string ToggleIsland = "menu.toggle-island";
         public const string ResetIslandPosition = "menu.reset-island-position";
         public const string EnvironmentCheck = "menu.environment-check";
+        public const string BrowserExtensionGuide = "menu.browser-extension-guide";
         public const string QuickStart = "menu.quick-start";
         public const string ClearAll = "menu.clear-all";
         public const string SendTest = "menu.send-test";

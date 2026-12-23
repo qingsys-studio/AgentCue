@@ -77,7 +77,7 @@ public class ConfigLoaderTests
         var fields = document.RootElement.EnumerateObject().Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
 
         Assert.Equal(
-            ["AuthToken", "CheckUpdatesOnStartup", "DebounceMilliseconds", "EnableDiagnosticsLog", "FeedbackEndpoint", "HttpPort", "Language", "NotificationKeywords", "OnboardingCompleted", "SchemaVersion", "UpdateManifestUrl"],
+            ["AuthToken", "BrowserExtensionGuideDismissed", "CheckUpdatesOnStartup", "DebounceMilliseconds", "EnableDiagnosticsLog", "FeedbackEndpoint", "HttpPort", "Language", "NotificationKeywords", "OnboardingCompleted", "SchemaVersion", "UpdateManifestUrl"],
             fields);
 
         // 已退役的旧键不得再写回文件。

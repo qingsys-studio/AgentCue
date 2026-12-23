@@ -27,6 +27,7 @@ public partial class App : Application
     private TrialExpiredWindow? _expiredWindow;
     private FeedbackClient? _feedback;
     private ForegroundWindowMonitor? _foreground;
+    private BrowserExtensionService? _browserExtension;
     private CancellationTokenSource? _lifetime;
     private int _crashPromptOpen;
     private bool _exitRequested;
@@ -170,6 +171,18 @@ public partial class App : Application
                 diagnostic: message => DiagnosticLog.Write("trial", message, rules.EnableDiagnosticsLog));
             var trialState = _trial.Evaluate();
 
+            // 浏览器扩展静默部署：必须在采集器与托盘就绪前完成，
+            // 这样托盘菜单一点就能拿到真实路径。失败只记日志，绝不阻断启动。
+            _browserExtension = new BrowserExtensionService(
+                paths,
+                rules.EnableDiagnosticsLog,
+                probeConnected: () => _host?.IsBrowserExtensionActive());
+            var extensionDeploy = _browserExtension.SyncOnStartup();
+            if (!extensionDeploy.Succeeded)
+            {
+                Debug.WriteLine("[AgentCue] browser extension deploy failed: " + extensionDeploy.Detail);
+            }
+
             var engine = new TaskQueueEngine(new JsonFileQueueStore(paths.QueueSnapshotPath), rules);
             Action<string>? routerLog = rules.EnableDiagnosticsLog
                 ? message => DiagnosticLog.Write("router", message)
@@ -231,7 +244,8 @@ public partial class App : Application
                 _environmentCheck,
                 localization,
                 showOnboarding: ShowOnboarding,
-                openFeedback: OpenUnifiedFeedback);
+                openFeedback: OpenUnifiedFeedback,
+                openExtensionGuide: ShowBrowserExtensionGuide);
             _tray.SetTrialStatus(trialState.Status, trialState.DaysRemaining);
             if (trialExpired)
             {
@@ -246,6 +260,7 @@ public partial class App : Application
                 }
 
                 RunStartupEnvironmentCheck();
+                ScheduleBrowserExtensionPrompt();
                 if (trialState.Status == TrialStatus.ExpiringSoon && _trial.TryConsumeDailyNotice(trialState))
                 {
                     _tray.ShowTrialExpiringBalloon(trialState.DaysRemaining);
@@ -489,6 +504,84 @@ public partial class App : Application
     private void OpenUnifiedFeedback()
     {
         UnifiedFeedbackPortal.TryOpen(LocalizationService.Current);
+    }
+
+    /// <summary>
+    /// 打开浏览器扩展安装引导窗。托盘菜单随时可点。
+    /// 勾选"下次不再自动弹出"会立即落盘，关窗不再重复提示。
+    /// </summary>
+    private void ShowBrowserExtensionGuide()
+    {
+        var service = _browserExtension;
+        if (service is null)
+        {
+            return;
+        }
+
+        service.ShowGuide(_rules, PersistBrowserExtensionGuideDismissed);
+    }
+
+    /// <summary>
+    /// 首次启动的克制提示：用户没关过，且没检测到扩展连接时才弹一次。
+    /// 延迟 2.5 秒，让灵动岛与新手指引先落定，避免两个窗口同时抢焦点。
+    /// </summary>
+    private void ScheduleBrowserExtensionPrompt()
+    {
+        var service = _browserExtension;
+        var rules = _rules;
+        var lifetime = _lifetime;
+        if (service is null || rules is null || lifetime is null)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2.5), lifetime.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            // 判定放到延迟之后：给扩展一个连上来的机会，避免装好了还被提示。
+            if (!service.ShouldPromptOnStartup(rules))
+            {
+                return;
+            }
+
+            try
+            {
+                await Dispatcher.InvokeAsync(ShowBrowserExtensionGuide);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("[AgentCue] extension prompt failed: " + ex);
+            }
+        });
+    }
+
+    /// <summary>持久化"下次不再自动弹出"。</summary>
+    private void PersistBrowserExtensionGuideDismissed(bool dismissed)
+    {
+        var rules = _rules;
+        var paths = _paths;
+        if (rules is null || paths is null || rules.BrowserExtensionGuideDismissed == dismissed)
+        {
+            return;
+        }
+
+        rules.BrowserExtensionGuideDismissed = dismissed;
+        try
+        {
+            new ConfigLoader().Save(paths.RulesFilePath, rules);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine("[AgentCue] persist extension guide flag failed: " + ex);
+        }
     }
 
     private void ShowFeedback()

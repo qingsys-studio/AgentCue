@@ -34,6 +34,40 @@ public sealed class HttpHookCollector : IAgentCollector
     /// <summary>已配对的扩展 Origin。配对成功后记下来，避免重复弹窗。</summary>
     private readonly HashSet<string> _pairedOrigins = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// 最近一次收到合法扩展请求的时间（UTC ticks）。
+    /// 仅用于界面展示"扩展是否已连接"，不参与任何鉴权或路由判断。
+    /// 存 ticks 而非 <see cref="DateTimeOffset"/>：后者是结构体，
+    /// 不能直接喂给 <see cref="Volatile"/> / <see cref="Interlocked"/> 的泛型重载。
+    /// 0 表示从未收到。
+    /// </summary>
+    private long _lastExtensionActivityTicks;
+
+    /// <summary>
+    /// 扩展最近是否活跃过。判定窗口取 10 分钟：
+    /// 扩展的 focus 长轮询每 20 秒一轮，正常在线时一定会落进这个窗口；
+    /// 超过 10 分钟没有任何请求，基本可以认为用户没装或已停用。
+    /// </summary>
+    /// <param name="window">判定窗口，默认 10 分钟。测试可传更短的值。</param>
+    public bool IsExtensionRecentlyActive(TimeSpan? window = null)
+    {
+        var span = window ?? TimeSpan.FromMinutes(10);
+        var ticks = Interlocked.Read(ref _lastExtensionActivityTicks);
+        if (ticks <= 0)
+        {
+            return false;
+        }
+
+        var elapsed = DateTimeOffset.UtcNow - new DateTimeOffset(ticks, TimeSpan.Zero);
+        return elapsed <= span;
+    }
+
+    /// <summary>记录一次合法扩展活动。只在通过 Origin 与令牌校验后调用。</summary>
+    private void TouchExtensionActivity()
+    {
+        Interlocked.Exchange(ref _lastExtensionActivityTicks, DateTimeOffset.UtcNow.UtcTicks);
+    }
+
     private readonly SemaphoreSlim _pairGate = new(1, 1);
 
     /// <summary>扩展精确切标签页指令：长轮询等待者与短暂重连缓存。</summary>
@@ -304,6 +338,9 @@ public sealed class HttpHookCollector : IAgentCollector
             System.Diagnostics.Debug.WriteLine($"[AgentCue] http-hook subscriber failed: {ex}");
         }
 
+        // 令牌与来源都已通过校验，这条请求可以确认扩展在线。
+        TouchExtensionActivity();
+
         LogApi(202, taskEvent.SourceId, taskEvent.Title, taskEvent.NormalizedKind, ReadChannel(incoming));
         return Json(202, "Accepted", """{"status":"accepted"}""", extensionOrigin is null ? null : PreflightHeaders(extensionOrigin));
     }
@@ -375,6 +412,8 @@ public sealed class HttpHookCollector : IAgentCollector
             }
 
             _pairedOrigins.Add(extensionOrigin);
+            // 配对成功即证明扩展已装好并能连通。
+            TouchExtensionActivity();
             LogPair(extensionOrigin, allowed: true);
             return PairSuccess(extensionOrigin);
         }
@@ -453,6 +492,10 @@ public sealed class HttpHookCollector : IAgentCollector
         {
             return Json(400, "Bad Request", """{"status":"missing_client_id"}""", cors);
         }
+
+        // 令牌与来源都已通过校验。扩展的 focus 长轮询每 20 秒一轮，
+        // 这是"扩展在线"最可靠的信号。
+        TouchExtensionActivity();
 
         var key = clientId.Trim();
         TaskCompletionSource<BrowserFocusTarget?>? waiter = null;

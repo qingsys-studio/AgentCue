@@ -37,6 +37,13 @@ public sealed class RulesConfig
     public bool OnboardingCompleted { get; set; }
 
     /// <summary>
+    /// 用户是否勾选过"浏览器扩展安装引导 → 下次不再自动弹出"。
+    /// 旧配置缺少该字段时为 <c>false</c>，即首次升级后会看到一次引导。
+    /// </summary>
+    [JsonPropertyName("BrowserExtensionGuideDismissed")]
+    public bool BrowserExtensionGuideDismissed { get; set; }
+
+    /// <summary>
     /// 台账统一反馈接口。空字符串表示尚未配置，客户端只提供脱敏预览与复制，不发起请求。
     /// </summary>
     [JsonPropertyName("FeedbackEndpoint")]

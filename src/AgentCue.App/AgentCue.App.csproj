@@ -16,9 +16,9 @@
     <!-- 版本号默认值：installer\AgentCue.iss 的 #ifndef 兜底值与此一致。
          实际出包由 build-installer.bat 在构建时询问并覆盖（-p:Version=...），
          因此本文件里的值只作为"直接 dotnet build/publish"时的默认值。 -->
-    <Version>0.0.16</Version>
-    <AssemblyVersion>0.0.16.0</AssemblyVersion>
-    <FileVersion>0.0.16.0</FileVersion>
+    <Version>0.0.17</Version>
+    <AssemblyVersion>0.0.17.0</AssemblyVersion>
+    <FileVersion>0.0.17.0</FileVersion>
     <Product>AgentCue</Product>
     <!-- 可执行文件、任务栏、Alt+Tab、文件资源管理器都读取该图标。 -->
     <ApplicationIcon>Assets\AgentCue.ico</ApplicationIcon>
@@ -33,6 +33,85 @@
     <!-- 图标同时作为嵌入资源：托盘图标直接取这份，避免运行期再用 GDI+ 现画。 -->
     <EmbeddedResource Include="Assets\AgentCue.ico" LogicalName="AgentCue.App.Assets.AgentCue.ico" />
   </ItemGroup>
+
+  <!-- ============================================================
+       浏览器扩展内嵌打包
+       ============================================================
+       构建前把仓库根的 extensions\agentcue-browser-bridge\ 过滤后
+       压成 browser-extension.zip 并作为 EmbeddedResource 嵌进 exe。
+
+       为什么不用 ZipDirectory 直接压源目录：它会把整目录（含 .map、
+       说明文档等无关文件）一起打进去，且没有排除语法。这里先用 Copy
+       按排除规则镜像到暂存目录，再压这个暂存目录，zip 内路径结构与
+       源目录一致（manifest.json 在根，icons\ 在子目录）。
+
+       路径为什么用 BaseIntermediateOutputPath 而不是 IntermediateOutputPath：
+       后者由 Microsoft.Common.CurrentVersion.targets 在项目末尾的隐式导入里设置，
+       在项目体求值阶段还是空字符串，会让产物落到项目根目录。
+       ============================================================ -->
+  <PropertyGroup>
+    <BrowserExtensionSourceDir>$(MSBuildThisFileDirectory)..\..\extensions\agentcue-browser-bridge</BrowserExtensionSourceDir>
+    <BrowserExtensionWorkDir>$(BaseIntermediateOutputPath)browser-extension\</BrowserExtensionWorkDir>
+    <BrowserExtensionStageDir>$(BrowserExtensionWorkDir)stage\</BrowserExtensionStageDir>
+    <BrowserExtensionArchive>$(BrowserExtensionWorkDir)browser-extension.zip</BrowserExtensionArchive>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 只取扩展真正需要的文件；排除源码映射、说明文档与系统临时文件。 -->
+    <BrowserExtensionFile
+      Include="$(BrowserExtensionSourceDir)\**\*"
+      Exclude="$(BrowserExtensionSourceDir)\**\*.map;$(BrowserExtensionSourceDir)\**\*.md;$(BrowserExtensionSourceDir)\**\*.log;$(BrowserExtensionSourceDir)\**\.DS_Store;$(BrowserExtensionSourceDir)\**\Thumbs.db" />
+
+    <!--
+      在求值期声明嵌入资源（而不是在 target 内追加）：
+      CreateManifestResourceNames 在 CoreCompile 之前运行，
+      在 target 里追加 EmbeddedResource 已经赶不上资源清单的生成。
+      文件此刻可能还不存在，但 PackBrowserExtension 会在资源读取前把它压出来。
+    -->
+    <EmbeddedResource Include="$(BrowserExtensionArchive)"
+                      LogicalName="AgentCue.App.Assets.browser-extension.zip"
+                      Condition="'@(BrowserExtensionFile)' != ''" />
+  </ItemGroup>
+
+  <!--
+    在 PrepareResources 之前打包。
+    每次构建都重新压（Overwrite=true）：扩展目录不在 MSBuild 的增量追踪范围内，
+    跳过会留下上一次的旧包，导致"改了扩展但 exe 里还是老版本"。
+  -->
+  <Target Name="PackBrowserExtension"
+          BeforeTargets="PrepareResources"
+          Condition="'@(BrowserExtensionFile)' != ''">
+    <PropertyGroup>
+      <_BrowserExtensionStageFull>$(MSBuildProjectDirectory)\$(BrowserExtensionStageDir)</_BrowserExtensionStageFull>
+      <_BrowserExtensionArchiveFull>$(MSBuildProjectDirectory)\$(BrowserExtensionArchive)</_BrowserExtensionArchiveFull>
+    </PropertyGroup>
+
+    <RemoveDir Directories="$(_BrowserExtensionStageFull)" />
+    <MakeDir Directories="$(_BrowserExtensionStageFull);$(MSBuildProjectDirectory)\$(BrowserExtensionWorkDir)" />
+
+    <ItemGroup>
+      <_BrowserExtensionStaged
+        Include="@(BrowserExtensionFile->'$(_BrowserExtensionStageFull)%(RecursiveDir)%(Filename)%(Extension)')" />
+    </ItemGroup>
+
+    <Copy
+      SourceFiles="@(BrowserExtensionFile)"
+      DestinationFiles="@(_BrowserExtensionStaged)"
+      SkipUnchangedFiles="false" />
+
+    <ZipDirectory
+      SourceDirectory="$(_BrowserExtensionStageFull)"
+      DestinationFile="$(_BrowserExtensionArchiveFull)"
+      Overwrite="true" />
+
+    <ItemGroup>
+      <FileWrites Include="$(_BrowserExtensionArchiveFull)" />
+    </ItemGroup>
+
+    <Message Importance="high"
+             Text="browser extension packed: @(BrowserExtensionFile->Count()) files -> $(BrowserExtensionArchive)" />
+  </Target>
+
 
   <ItemGroup>
     <!-- 让测试可以覆盖终端上下文探测的纯逻辑部分（不扩大公开 API 面）。 -->

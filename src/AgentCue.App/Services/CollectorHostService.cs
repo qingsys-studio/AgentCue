@@ -94,6 +94,15 @@ internal sealed class CollectorHostService : IAsyncDisposable
     public IReadOnlyList<string> HookResults => _hookResults;
 
     /// <summary>
+    /// 浏览器扩展最近是否活跃过。供"扩展安装引导"窗展示连接状态。
+    /// 采集器未启动时返回 <c>null</c>（无法判断），而不是谎报未连接。
+    /// </summary>
+    public bool? IsBrowserExtensionActive()
+    {
+        return _httpHook.IsExtensionRecentlyActive();
+    }
+
+    /// <summary>
     /// 重新执行一次幂等钩子集成（语言切换后刷新 OpenCode 插件文案用）。
     /// 不重启采集器，只更新挂载结果，供自检窗展示最新状态。
     /// </summary>
